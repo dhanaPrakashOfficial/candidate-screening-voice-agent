@@ -1,0 +1,79 @@
+/* One log stream, three buttons, a level meter. Nothing else. */
+
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+
+body {
+  margin: 0;
+  padding: 20px 16px 40px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.page { max-width: 76ch; margin: 0 auto; }
+
+.title {
+  margin: 0 0 14px;
+  font-size: inherit;
+  font-weight: 700;
+  color: var(--bright);
+}
+
+/* ---------- controls ---------- */
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+button {
+  font: inherit;
+  padding: 0;
+  color: var(--bright);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+button::before { content: "["; color: var(--dim); }
+button::after  { content: "]"; color: var(--dim); }
+
+button:hover:not(:disabled),
+button:focus-visible { background: var(--bright); color: var(--bg); outline: none; }
+button:hover:not(:disabled)::before, button:focus-visible::before,
+button:hover:not(:disabled)::after,  button:focus-visible::after { color: var(--bg); }
+
+button:disabled { color: var(--dim); cursor: not-allowed; }
+
+button[data-recording="true"] { color: var(--fail); }
+
+.meter { color: var(--dim); white-space: pre; margin-left: auto; }
+.meter[data-active="true"] { color: var(--ok); }
+
+/* ---------- log ---------- */
+
+.log { white-space: pre-wrap; word-break: break-word; }
+
+.log time { color: var(--rule); margin-right: 1ch; }
+
+.log div[data-kind="ok"]   { color: var(--ok); }
+.log div[data-kind="fail"] { color: var(--fail); }
+.log div[data-kind="warn"] { color: var(--warn); }
+
+/* What the user actually said — the point of the whole thing, so it gets the
+   only colour that isn't a status. */
+.log div[data-kind="said"] { color: var(--said); }
+.log div[data-kind="said"] time { visibility: hidden; }
+
+@media (max-width: 600px) {
+  body { font-size: 12px; }
+  .meter { margin-left: 0; width: 100%; }
+}

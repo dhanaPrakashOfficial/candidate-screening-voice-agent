@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets — the API key is read from the environment, never committed
+.env
+
+# Finished calls: transcripts and recordings contain real candidate details
+calls/
+*.wav
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
