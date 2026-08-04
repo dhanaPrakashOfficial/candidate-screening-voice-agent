@@ -58,6 +58,33 @@ button[data-recording="true"] { color: var(--fail); }
 .meter { color: var(--dim); white-space: pre; margin-left: auto; }
 .meter[data-active="true"] { color: var(--ok); }
 
+/* ---------- fields (voice picker, text-to-speak) ---------- */
+
+.field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1ch;
+  color: var(--dim);
+}
+
+select,
+input[type="text"] {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: none;
+  border-bottom: 1px solid var(--rule);
+  padding: 2px 4px;
+}
+
+select { cursor: pointer; }
+input[type="text"] { flex: 1; min-width: 14ch; }
+
+select:focus,
+input[type="text"]:focus { outline: none; border-bottom-color: var(--text); }
+
+input[type="text"]::placeholder { color: var(--rule); }
+
 /* ---------- log ---------- */
 
 .log { white-space: pre-wrap; word-break: break-word; }

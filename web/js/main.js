@@ -10,6 +10,7 @@
 import { CHECKS, STATUS } from "./checks.js";
 import { createRecorder, durationOf } from "./audio.js";
 import * as stt from "./stt.js";
+import * as tts from "./tts.js";
 import * as ui from "./ui.js";
 
 /** Maps a check result to how it should read in the log. */
@@ -23,7 +24,23 @@ const state = {
   webGPU: false,
   recorder: null,
   meterFrame: null,
+  voices: [],
 };
+
+/* ---------- speech output ---------- */
+
+/** The voice object currently chosen in the picker. */
+function currentVoice() {
+  return state.voices.find((v) => v.name === ui.selectedVoice()) ?? null;
+}
+
+async function say(text) {
+  try {
+    await tts.speak(text, { voice: currentVoice() });
+  } catch (error) {
+    ui.log(`speech failed: ${error.message}`, "fail");
+  }
+}
 
 /* ---------- readiness ---------- */
 
@@ -133,6 +150,7 @@ async function stopTalking() {
   ui.setRecording(false);
   ui.setTalkEnabled(false);
 
+  let transcript = null;
   try {
     const samples = await state.recorder.stop();
     if (!samples) {
@@ -152,10 +170,18 @@ async function stopTalking() {
 
     ui.log(`> ${text}`, "said");
     ui.log(`  ${seconds.toFixed(1)}s audio, transcribed in ${elapsed}ms`);
+    transcript = text;
   } catch (error) {
     ui.log(`transcription failed: ${error.message}`, "fail");
   } finally {
     ui.setTalkEnabled(true);
+  }
+
+  // Speak the transcript straight back. This is a stand-in: next commit, a
+  // reply from the model goes here instead of the candidate's own words.
+  if (transcript) {
+    ui.log("  (echo — the brain slots in here next)");
+    say(transcript);
   }
 }
 
@@ -173,6 +199,20 @@ ui.resetLevel();
 ui.onRun(runChecks);
 ui.onLoad(loadModel);
 ui.onTalk({ onStart: startTalking, onStop: stopTalking });
+
+// Speech output needs no microphone and no model, so it is wired up and usable
+// from the moment the page loads.
+ui.onSay(() => { const text = ui.sayText(); if (text) say(text); });
+ui.onSayText(() => { const text = ui.sayText(); if (text) say(text); });
+
+tts.listVoices().then((voices) => {
+  state.voices = voices;
+  if (!voices.length) {
+    ui.log("no speech-synthesis voices are installed on this machine", "warn");
+    return;
+  }
+  ui.fillVoices(voices, tts.pickDefault(voices)?.name);
+});
 
 // The permission prompt has to originate from a click: browsers ignore or
 // auto-reject a request made during page load.
