@@ -17,6 +17,9 @@ const el = {
   run: document.getElementById("run-checks"),
   load: document.getElementById("load-model"),
   talk: document.getElementById("talk"),
+  voice: document.getElementById("voice"),
+  sayText: document.getElementById("say-text"),
+  say: document.getElementById("say"),
 };
 
 export function log(message, kind = "") {
@@ -68,6 +71,30 @@ export function setRecording(on) {
 
 export const onRun = (fn) => el.run.addEventListener("click", fn);
 export const onLoad = (fn) => el.load.addEventListener("click", fn);
+
+/* ---------- speech output ---------- */
+
+/** Fills the voice picker and selects the default. */
+export function fillVoices(voices, defaultName) {
+  el.voice.replaceChildren(...voices.map((v) => {
+    const option = document.createElement("option");
+    option.value = v.name;
+    option.textContent = `${v.name} (${v.lang})`;
+    if (v.name === defaultName) option.selected = true;
+    return option;
+  }));
+}
+
+export const selectedVoice = () => el.voice.value;
+export const sayText = () => el.sayText.value.trim();
+export const onSay = (fn) => el.say.addEventListener("click", fn);
+
+/** Enter in the text box speaks it, so you don't have to reach for the button. */
+export function onSayText(fn) {
+  el.sayText.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") fn();
+  });
+}
 
 /**
  * Hold-to-talk, from a mouse, a finger, or the spacebar.
