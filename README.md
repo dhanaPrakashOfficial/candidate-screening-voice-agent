@@ -98,6 +98,21 @@ holds the API key. Only the purple box costs anything.
 - An LLM carries the whole conversation. No dialogue tree, no state machine —
   it reads the transcript so far and writes the next thing a caller would say.
 
+## Running it
+
+```
+python serve.py
+```
+
+Then open <http://localhost:8000>, run the checks, load the model, and hold the
+button — or the spacebar — to talk. Python standard library only; nothing to
+install.
+
+The speech model is downloaded once on first use and cached by the browser.
+Every run after that is fully offline.
+
 ## Status
 
-Nothing built yet. This is the idea.
+Early. The machine check and local transcription work end to end. The
+conversation itself — the part that makes this an agent rather than a
+dictation box — is not built yet.

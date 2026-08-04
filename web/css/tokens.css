@@ -1,0 +1,21 @@
+/* Design tokens.
+ *
+ * A terminal palette. No web fonts — the stack below is whatever the machine
+ * already has, so the page renders with no network requests of its own.
+ */
+
+:root {
+  --bg:     #0c0c0c;
+  --rule:   #333333;
+  --text:   #c8c8c8;
+  --bright: #ffffff;
+  --dim:    #6a6a6a;
+
+  --ok:     #4ade4a;
+  --fail:   #ff5555;
+  --warn:   #ffb02e;
+  --said:   #7fd4ff;
+
+  --mono: ui-monospace, "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
+          "Courier New", monospace;
+}
