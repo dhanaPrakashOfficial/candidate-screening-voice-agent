@@ -1,18 +1,8 @@
-/**
- * Readiness checks.
- *
- * Every check is a plain object with a `run` function that reports what it
- * found. Nothing here touches the DOM — rendering is entirely the job of
- * ui.js — which keeps the checks readable and lets the list be reordered or
- * extended without going near the markup.
- *
- * A check returns:
- *   status  one of STATUS
- *   detail  short text for the right-hand column
- *   notes   lines for the console, so a failure explains itself
- */
+// Readiness checks. Each is a plain object with a run() that returns
+//   { status, detail, notes }
+// and never touches the DOM — ui.js renders, so the list stays reorderable.
 
-/** Mirrors the [data-status] selectors in css/main.css. */
+// Mirrors the [data-status] selectors in css/main.css.
 export const STATUS = Object.freeze({
   PASS: "pass",
   FAIL: "fail",
@@ -22,10 +12,7 @@ export const STATUS = Object.freeze({
 
 const note = (message, kind = "") => ({ message, kind });
 
-/**
- * Device enumeration is needed by two checks. Caching it on the shared context
- * keeps the browser from being asked twice and keeps both checks agreeing.
- */
+// Cached on the shared context so two checks don't enumerate devices twice.
 async function getDevices(context) {
   if (!context.devices) {
     context.devices = await navigator.mediaDevices.enumerateDevices();
@@ -33,11 +20,7 @@ async function getDevices(context) {
   return context.devices;
 }
 
-/**
- * Chrome populates the voice list asynchronously — getVoices() returns an empty
- * array on the first call and fills in later. Without this wait the check
- * reports "no voices" on a machine that has plenty.
- */
+// Chrome populates voices asynchronously — getVoices() is empty on first call.
 function loadVoices(timeoutMs = 1500) {
   return new Promise((resolve) => {
     const existing = speechSynthesis.getVoices();
@@ -76,8 +59,7 @@ export const CHECKS = [
   {
     id: "secure-context",
     name: "Secure context",
-    // getUserMedia is simply absent outside one, and the error thrown in that
-    // case points nowhere useful. Checking it separately names the real cause.
+    // getUserMedia is absent outside a secure context, with an unhelpful error.
     run() {
       return window.isSecureContext
         ? { status: STATUS.PASS, detail: "yes",
@@ -120,8 +102,7 @@ export const CHECKS = [
   {
     id: "input-device",
     name: "Input device",
-    // Runs after the permission check on purpose: device labels stay blank
-    // until access has been granted.
+    // After the permission check: device labels are blank until access is granted.
     async run(context) {
       try {
         const inputs = (await getDevices(context))
@@ -150,8 +131,7 @@ export const CHECKS = [
     id: "audio-output",
     name: "Audio output",
     optional: true,
-    // Firefox does not enumerate audiooutput at all, so an empty list is not
-    // evidence of a missing speaker. Warn rather than fail.
+    // Firefox does not enumerate audiooutput, so an empty list isn't a failure.
     async run(context) {
       try {
         const outputs = (await getDevices(context))
@@ -220,8 +200,7 @@ export const CHECKS = [
     id: "webgpu",
     name: "WebGPU",
     optional: true,
-    // Not needed yet. Speech recognition will want it later and falls back to
-    // WASM without it — slower, but working. Hence optional.
+    // Optional: speech recognition falls back to WASM without it, just slower.
     async run() {
       if (!("gpu" in navigator)) {
         return { status: STATUS.WARN, detail: "unsupported",

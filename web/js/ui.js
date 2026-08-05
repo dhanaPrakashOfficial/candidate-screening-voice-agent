@@ -1,15 +1,8 @@
-/**
- * Everything that touches the DOM.
- *
- * The whole interface is one log stream plus three buttons, so this stays
- * small and checks.js, audio.js and stt.js never mention markup.
- */
+// Everything that touches the DOM. Keeps the other modules free of markup.
 
 const METER_WIDTH = 20;
 const ACTIVE_LEVEL = 0.02;
-
-/** Width the check name is padded to, so results line up in a column. */
-const LABEL_WIDTH = 42;
+const LABEL_WIDTH = 42; // check names pad to this so results line up
 
 const el = {
   log: document.getElementById("log"),
@@ -34,7 +27,7 @@ export function log(message, kind = "") {
   window.scrollTo(0, document.body.scrollHeight);
 }
 
-/** Rewrites the last line — used for download progress. */
+// Rewrites the last line — used for download progress.
 export function replaceLast(message, kind = "") {
   const last = el.log.lastElementChild;
   if (!last) return log(message, kind);
@@ -42,14 +35,12 @@ export function replaceLast(message, kind = "") {
   last.lastChild.textContent = message;
 }
 
-/** `name .................... result` on one line. */
 export function logResult(name, result, kind) {
   log(`${name} ${".".repeat(Math.max(2, LABEL_WIDTH - name.length))} ${result}`, kind);
 }
 
 export function setLevel(level) {
-  // Square root: loudness is perceived logarithmically, and a linear bar sits
-  // almost motionless at normal speaking volume.
+  // sqrt: loudness is perceived logarithmically, so a linear bar barely moves.
   const filled = Math.round(Math.min(1, Math.sqrt(level) * 1.6) * METER_WIDTH);
   el.meter.textContent = `[${"#".repeat(filled)}${" ".repeat(METER_WIDTH - filled)}]`;
   el.meter.dataset.active = String(level > ACTIVE_LEVEL);
@@ -74,7 +65,6 @@ export const onLoad = (fn) => el.load.addEventListener("click", fn);
 
 /* ---------- speech output ---------- */
 
-/** Fills the voice picker and selects the default. */
 export function fillVoices(voices, defaultName) {
   el.voice.replaceChildren(...voices.map((v) => {
     const option = document.createElement("option");
@@ -89,20 +79,14 @@ export const selectedVoice = () => el.voice.value;
 export const sayText = () => el.sayText.value.trim();
 export const onSay = (fn) => el.say.addEventListener("click", fn);
 
-/** Enter in the text box speaks it, so you don't have to reach for the button. */
 export function onSayText(fn) {
   el.sayText.addEventListener("keydown", (event) => {
     if (event.key === "Enter") fn();
   });
 }
 
-/**
- * Hold-to-talk, from a mouse, a finger, or the spacebar.
- *
- * pointerup is bound to the window rather than the button because a drag that
- * ends outside it would otherwise never stop the recording — leaving the
- * microphone live with nothing on screen saying so.
- */
+// pointerup is bound to the window, not the button: a drag that ends off the
+// button must still stop recording, or the mic stays live with nothing shown.
 export function onTalk({ onStart, onStop }) {
   let holding = false;
 

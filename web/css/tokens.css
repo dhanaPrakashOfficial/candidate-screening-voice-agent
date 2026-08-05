@@ -14,7 +14,8 @@
   --ok:     #4ade4a;
   --fail:   #ff5555;
   --warn:   #ffb02e;
-  --said:   #7fd4ff;
+  --said:   #7fd4ff;   /* what the candidate said (transcribed) */
+  --reply:  #b58cff;   /* what the agent said back */
 
   --mono: ui-monospace, "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
           "Courier New", monospace;

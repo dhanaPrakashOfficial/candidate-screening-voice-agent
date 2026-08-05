@@ -1,19 +1,12 @@
-/**
- * Entry point. Runs the readiness checks, loads the speech model, and turns
- * held-down speech into text.
- *
- * Order matters in one place: the microphone permission check has to come
- * before the device checks, because device labels stay blank until access has
- * been granted. That ordering lives in the CHECKS array rather than here.
- */
+// Entry point: runs the checks, loads the model, and drives the talk loop.
 
 import { CHECKS, STATUS } from "./checks.js";
 import { createRecorder, durationOf } from "./audio.js";
 import * as stt from "./stt.js";
 import * as tts from "./tts.js";
+import * as brain from "./brain.js";
 import * as ui from "./ui.js";
 
-/** Maps a check result to how it should read in the log. */
 const RESULT_TEXT = {
   [STATUS.PASS]: ["ok", "ok"],
   [STATUS.FAIL]: ["FAILED", "fail"],
@@ -25,11 +18,11 @@ const state = {
   recorder: null,
   meterFrame: null,
   voices: [],
+  history: [], // the running conversation, as { role, content } turns
 };
 
 /* ---------- speech output ---------- */
 
-/** The voice object currently chosen in the picker. */
 function currentVoice() {
   return state.voices.find((v) => v.name === ui.selectedVoice()) ?? null;
 }
@@ -48,8 +41,7 @@ async function runChecks() {
   ui.setRunEnabled(false);
   ui.log("running checks");
 
-  // Shared between checks: the microphone stream and the cached device list.
-  const context = {};
+  const context = {}; // shared across checks: mic stream + cached device list
   let failed = 0;
 
   for (const check of CHECKS) {
@@ -57,15 +49,13 @@ async function runChecks() {
     try {
       result = await check.run(context);
     } catch (error) {
-      // A check throwing is a bug in the check, not a fact about the machine.
       result = { status: STATUS.FAIL, detail: error.message, notes: [] };
     }
 
     const [text, kind] = RESULT_TEXT[result.status] ?? ["?", ""];
     ui.logResult(check.name, result.detail ? `${text} (${result.detail})` : text, kind);
 
-    // Only surface the explanatory notes when something went wrong — on a
-    // clean run they are noise.
+    // Notes only add value when something failed.
     if (result.status !== STATUS.PASS) {
       result.notes?.forEach(({ message, kind: k }) => ui.log(`  ${message}`, k));
     }
@@ -81,18 +71,13 @@ async function runChecks() {
     ui.log(`not ready — ${failed} of ${required} required checks failed`, "fail");
   } else {
     ui.log(`ready — ${required}/${required} required checks passed`, "ok");
-    // Downloading tens of megabytes only makes sense once the machine has
-    // proved it can use the result.
     if (!stt.isLoaded()) ui.setLoadEnabled(true);
   }
 
   ui.setRunEnabled(true);
 }
 
-/**
- * Holding the stream open after the checks would leave the browser's recording
- * indicator lit for no reason, which reads as a bug.
- */
+// A held-open stream leaves the browser's recording indicator lit for no reason.
 function releaseMicrophone(context) {
   context.micStream?.getTracks().forEach((track) => track.stop());
 }
@@ -112,8 +97,7 @@ async function loadModel() {
       onProgress(report) {
         if (report.status !== "progress" || !report.file) return;
         const line = `  ${report.file} ${Math.round(report.progress ?? 0)}%`;
-        // One line per file, rewritten as it fills, rather than hundreds of
-        // near-identical entries.
+        // One line per file, rewritten as it fills.
         if (report.file === currentFile) ui.replaceLast(line);
         else { ui.log(line); currentFile = report.file; }
       },
@@ -177,11 +161,26 @@ async function stopTalking() {
     ui.setTalkEnabled(true);
   }
 
-  // Speak the transcript straight back. This is a stand-in: next commit, a
-  // reply from the model goes here instead of the candidate's own words.
+  // Send the turn to the brain, then speak the reply. Talk stays disabled until
+  // the reply is back so a second turn can't start mid-answer.
   if (transcript) {
-    ui.log("  (echo — the brain slots in here next)");
-    say(transcript);
+    state.history.push({ role: "user", content: transcript });
+    ui.setTalkEnabled(false);
+
+    try {
+      const startedAt = performance.now();
+      const reply = await brain.reply(state.history);
+      const elapsed = Math.round(performance.now() - startedAt);
+
+      state.history.push({ role: "assistant", content: reply });
+      ui.log(`< ${reply}`, "reply");
+      ui.log(`  replied in ${elapsed}ms`);
+      await say(reply);
+    } catch (error) {
+      ui.log(`brain failed: ${error.message}`, "fail");
+    } finally {
+      ui.setTalkEnabled(true);
+    }
   }
 }
 
@@ -200,8 +199,7 @@ ui.onRun(runChecks);
 ui.onLoad(loadModel);
 ui.onTalk({ onStart: startTalking, onStop: stopTalking });
 
-// Speech output needs no microphone and no model, so it is wired up and usable
-// from the moment the page loads.
+// Speech output needs no mic and no model, so it works from page load.
 ui.onSay(() => { const text = ui.sayText(); if (text) say(text); });
 ui.onSayText(() => { const text = ui.sayText(); if (text) say(text); });
 
@@ -214,6 +212,5 @@ tts.listVoices().then((voices) => {
   ui.fillVoices(voices, tts.pickDefault(voices)?.name);
 });
 
-// The permission prompt has to originate from a click: browsers ignore or
-// auto-reject a request made during page load.
+// The permission prompt must come from a click — browsers reject one made on load.
 ui.log("press [check] to begin — the microphone prompt needs a click");
