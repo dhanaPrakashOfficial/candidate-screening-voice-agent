@@ -1,29 +1,24 @@
-// Entry point: runs the checks, loads the model, and drives the talk loop.
+// Entry point. One button (Initiate) runs the whole flow: check the machine,
+// load the speech model, greet, then start the hands-free interruptible loop.
 
 import { CHECKS, STATUS } from "./checks.js";
-import { createRecorder, durationOf } from "./audio.js";
+import { durationOf } from "./audio.js";
 import { createVAD } from "./vad.js";
 import * as stt from "./stt.js";
 import * as tts from "./tts.js";
 import * as brain from "./brain.js";
 import * as ui from "./ui.js";
 
-const RESULT_TEXT = {
-  [STATUS.PASS]: ["ok", "ok"],
-  [STATUS.FAIL]: ["FAILED", "fail"],
-  [STATUS.WARN]: ["warn", "warn"],
-};
+const GREETING = "Hi there! I'm ready and listening — go ahead whenever you are.";
 
 const state = {
   webGPU: false,
-  recorder: null,
-  meterFrame: null,
   voices: [],
-  history: [], // the running conversation, as { role, content } turns
+  history: [],
   vad: null,
-  listening: false,
-  processing: false, // mid transcribe+reply — ignore new speech until done
-  speaking: false, // agent's voice is playing — a new turn interrupts it
+  running: false,
+  processing: false, // mid transcribe+reply — drop new speech until done
+  speaking: false, // agent's voice is playing — new speech interrupts it
 };
 
 /* ---------- speech output ---------- */
@@ -33,246 +28,169 @@ function currentVoice() {
 }
 
 async function say(text) {
+  state.speaking = true;
   try {
     await tts.speak(text, { voice: currentVoice() });
   } catch (error) {
-    ui.log(`speech failed: ${error.message}`, "fail");
+    ui.logSys(`speech failed: ${error.message}`, "fail");
+  } finally {
+    state.speaking = false;
   }
 }
 
-/* ---------- readiness ---------- */
+/* ---------- one turn ---------- */
+
+async function handleUtterance(samples, seconds) {
+  if (state.processing) return;
+  state.processing = true;
+  ui.setStatus("thinking", "thinking");
+
+  try {
+    const t0 = performance.now();
+    const text = await stt.transcribe(samples, seconds);
+    if (!text) {
+      ui.logSys(`no speech in ${seconds.toFixed(1)}s of audio`, "warn");
+      return;
+    }
+    ui.addTurn("user", text);
+    ui.logSys(`transcribed in ${Math.round(performance.now() - t0)}ms`);
+    state.history.push({ role: "user", content: text });
+
+    const t1 = performance.now();
+    const reply = await brain.reply(state.history);
+    state.history.push({ role: "assistant", content: reply });
+    ui.addTurn("agent", reply);
+    ui.logSys(`replied in ${Math.round(performance.now() - t1)}ms`);
+
+    state.processing = false;
+    ui.setStatus("speaking", "speaking");
+    await say(reply);
+  } catch (error) {
+    ui.alert(`Something went wrong on that turn: ${error.message}`, "fail");
+    ui.logSys(`turn failed: ${error.message}`, "fail");
+  } finally {
+    state.processing = false;
+    if (state.running) ui.setStatus("listening", "listening");
+  }
+}
+
+/* ---------- VAD callbacks ---------- */
+
+function onSpeechStart() {
+  if (state.speaking) {
+    tts.stop();
+    state.speaking = false;
+    ui.logSys("interrupted");
+  }
+}
+
+function onSpeechEnd(audio) {
+  handleUtterance(audio, durationOf(audio));
+}
+
+function onMisfire() {
+  ui.logSys("ignored a blip (too short)", "warn");
+}
+
+/* ---------- checks + model ---------- */
 
 async function runChecks() {
-  ui.setRunEnabled(false);
-  ui.log("running checks");
-
-  const context = {}; // shared across checks: mic stream + cached device list
-  let failed = 0;
+  const context = {};
+  const failures = [];
 
   for (const check of CHECKS) {
     let result;
     try {
       result = await check.run(context);
     } catch (error) {
-      result = { status: STATUS.FAIL, detail: error.message, notes: [] };
+      result = { status: STATUS.FAIL, detail: error.message };
     }
-
-    const [text, kind] = RESULT_TEXT[result.status] ?? ["?", ""];
-    ui.logResult(check.name, result.detail ? `${text} (${result.detail})` : text, kind);
-
-    // Notes only add value when something failed.
-    if (result.status !== STATUS.PASS) {
-      result.notes?.forEach(({ message, kind: k }) => ui.log(`  ${message}`, k));
-    }
+    const kind = result.status === STATUS.PASS ? ""
+               : result.status === STATUS.FAIL ? "fail" : "warn";
+    ui.logSys(`${check.name}: ${result.status}${result.detail ? ` (${result.detail})` : ""}`, kind);
 
     if (check.id === "webgpu") state.webGPU = result.status === STATUS.PASS;
-    if (result.status === STATUS.FAIL && !check.optional) failed += 1;
+    if (result.status === STATUS.FAIL && !check.optional) failures.push(check);
   }
 
-  releaseMicrophone(context);
-
-  const required = CHECKS.filter((c) => !c.optional).length;
-  if (failed) {
-    ui.log(`not ready — ${failed} of ${required} required checks failed`, "fail");
-  } else {
-    ui.log(`ready — ${required}/${required} required checks passed`, "ok");
-    if (!stt.isLoaded()) ui.setLoadEnabled(true);
-  }
-
-  ui.setRunEnabled(true);
-}
-
-// A held-open stream leaves the browser's recording indicator lit for no reason.
-function releaseMicrophone(context) {
+  // Release the check's mic probe; VAD opens its own.
   context.micStream?.getTracks().forEach((track) => track.stop());
+  return failures;
 }
 
-/* ---------- model ---------- */
+function onModelProgress(report) {
+  if (report.status !== "progress" || !report.file) return;
+  ui.setStatus("loading", `loading model ${Math.round(report.progress ?? 0)}%`);
+}
 
-async function loadModel() {
-  ui.setLoadEnabled(false);
-  ui.log(`loading ${stt.modelName} — downloaded once, then cached`);
+/* ---------- initiate / stop ---------- */
 
-  const startedAt = performance.now();
-  let currentFile = null;
+async function initiate() {
+  if (state.running) return stop();
 
+  ui.setInitiate("busy");
+
+  ui.setStatus("checking", "checking your setup");
+  const failures = await runChecks();
+  if (failures.length) {
+    ui.alert(`Can't start — ${failures.map((f) => f.name).join(", ")} failed. `
+           + "Check microphone permissions, then try again.", "fail");
+    return reset();
+  }
+
+  ui.setStatus("loading", "loading speech model");
   try {
-    const { backend } = await stt.load({
-      useWebGPU: state.webGPU,
-      onProgress(report) {
-        if (report.status !== "progress" || !report.file) return;
-        const line = `  ${report.file} ${Math.round(report.progress ?? 0)}%`;
-        // One line per file, rewritten as it fills.
-        if (report.file === currentFile) ui.replaceLast(line);
-        else { ui.log(line); currentFile = report.file; }
-      },
-    });
-
-    const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-    ui.log(`model ready on ${backend} in ${seconds}s`, "ok");
-    ui.log("hold the button or the spacebar and speak");
-    ui.setTalkEnabled(true);
+    if (!stt.isLoaded()) await stt.load({ useWebGPU: state.webGPU, onProgress: onModelProgress });
   } catch (error) {
-    ui.log(`could not load the model: ${error.message}`, "fail");
-    ui.setLoadEnabled(true);
+    ui.alert(`Couldn't load the speech model: ${error.message}`, "fail");
+    return reset();
   }
-}
 
-/* ---------- talking ---------- */
-
-async function startTalking() {
+  ui.setStatus("loading", "starting microphone");
   try {
-    if (!state.recorder) state.recorder = await createRecorder();
-    state.recorder.start();
-    ui.setRecording(true);
-    meterLoop();
-  } catch (error) {
-    ui.log(`could not start recording: ${error.message}`, "fail");
-  }
-}
-
-// One turn: transcribe the speech, get a reply, speak it. Shared by hold-to-talk
-// and the hands-free VAD loop. The processing guard drops overlapping turns; the
-// speaking flag lets onSpeechStart interrupt playback.
-async function handleUtterance(samples, seconds) {
-  if (state.processing) {
-    ui.log("  (still on the last turn — ignored)", "warn");
-    return;
-  }
-  state.processing = true;
-
-  let reply = null;
-  try {
-    const t0 = performance.now();
-    const text = await stt.transcribe(samples, seconds);
-    if (!text) {
-      ui.log(`no speech in ${seconds.toFixed(1)}s of audio`, "warn");
-      return;
-    }
-    ui.log(`> ${text}`, "said");
-    ui.log(`  transcribed in ${Math.round(performance.now() - t0)}ms`);
-    state.history.push({ role: "user", content: text });
-
-    const t1 = performance.now();
-    reply = await brain.reply(state.history);
-    state.history.push({ role: "assistant", content: reply });
-    ui.log(`< ${reply}`, "reply");
-    ui.log(`  replied in ${Math.round(performance.now() - t1)}ms`);
-  } catch (error) {
-    ui.log(`turn failed: ${error.message}`, "fail");
-    return;
-  } finally {
-    state.processing = false;
-  }
-
-  state.speaking = true;
-  await say(reply);
-  state.speaking = false;
-}
-
-async function stopTalking() {
-  if (!state.recorder) return;
-
-  cancelAnimationFrame(state.meterFrame);
-  ui.resetLevel();
-  ui.setRecording(false);
-  ui.setTalkEnabled(false);
-
-  try {
-    const samples = await state.recorder.stop();
-    if (!samples) {
-      ui.log("nothing recorded", "warn");
-      return;
-    }
-    await handleUtterance(samples, durationOf(samples));
-  } finally {
-    ui.setTalkEnabled(true);
-  }
-}
-
-function meterLoop() {
-  const tick = () => {
-    ui.setLevel(state.recorder.level());
-    state.meterFrame = requestAnimationFrame(tick);
-  };
-  tick();
-}
-
-/* ---------- hands-free conversation (VAD) ---------- */
-
-// Minimal end-to-end loop: VAD hears you stop, transcribe → reply → speak, and
-// if you talk while it is speaking, onSpeechStart cuts the playback off. Rough
-// on purpose — self-triggering on its own voice and threshold tuning are the
-// next commits.
-async function toggleListen() {
-  if (state.listening) {
-    state.vad?.pause();
-    state.listening = false;
-    tts.stop();
-    state.speaking = false;
-    ui.setListening(false);
-    ui.log("stopped listening");
-    return;
-  }
-
-  if (!stt.isLoaded()) {
-    ui.log("load the model first — it transcribes what you say", "warn");
-    return;
-  }
-
-  ui.setListening(true, "starting");
-  ui.log("starting voice activity detection…");
-
-  try {
-    if (!state.vad) {
-      state.vad = await createVAD({
-        onSpeechStart: () => {
-          if (state.speaking) {
-            tts.stop();
-            state.speaking = false;
-            ui.log("  (interrupted)", "warn");
-          }
-          ui.setListening(true, "speech");
-        },
-        onSpeechEnd: async (audio) => {
-          if (state.listening) ui.setListening(true, "thinking");
-          await handleUtterance(audio, durationOf(audio));
-          if (state.listening) ui.setListening(true, "listening");
-        },
-        onMisfire: () => ui.log("  (too short — ignored)", "warn"),
-      });
-    }
+    if (!state.vad) state.vad = await createVAD({ onSpeechStart, onSpeechEnd, onMisfire });
     state.vad.start();
-    state.listening = true;
-    ui.setListening(true, "listening");
-    ui.log("listening — just talk; it replies, and you can talk over it", "ok");
   } catch (error) {
-    state.listening = false;
-    ui.setListening(false);
-    ui.log(`could not start VAD: ${error.message}`, "fail");
+    ui.alert(`Couldn't start the microphone: ${error.message}`, "fail");
+    return reset();
   }
+
+  state.running = true;
+  ui.setInitiate("active");
+
+  // The first output: greet, then hand over to listening.
+  state.history.push({ role: "assistant", content: GREETING });
+  ui.addTurn("agent", GREETING);
+  ui.setStatus("speaking", "speaking");
+  await say(GREETING);
+  if (state.running) ui.setStatus("listening", "listening");
+}
+
+function stop() {
+  state.vad?.pause();
+  tts.stop();
+  state.running = false;
+  state.speaking = false;
+  ui.setStatus("idle", "idle");
+  ui.setInitiate("idle");
+  ui.logSys("stopped");
+}
+
+function reset() {
+  ui.setStatus("idle", "idle");
+  ui.setInitiate("idle");
 }
 
 /* ---------- wiring ---------- */
 
-ui.resetLevel();
-ui.onRun(runChecks);
-ui.onLoad(loadModel);
-ui.onTalk({ onStart: startTalking, onStop: stopTalking });
-ui.onListen(toggleListen);
-
-// Speech output needs no mic and no model, so it works from page load.
-ui.onSay(() => { const text = ui.sayText(); if (text) say(text); });
-ui.onSayText(() => { const text = ui.sayText(); if (text) say(text); });
+ui.onInitiate(initiate);
+ui.setStatus("idle", "idle");
 
 tts.listVoices().then((voices) => {
   state.voices = voices;
   if (!voices.length) {
-    ui.log("no speech-synthesis voices are installed on this machine", "warn");
+    ui.alert("No speech voices are installed on this machine — the agent can't talk.", "warn");
     return;
   }
   ui.fillVoices(voices, tts.pickDefault(voices)?.name);
 });
-
-// The permission prompt must come from a click — browsers reject one made on load.
-ui.log("press [check] to begin — the microphone prompt needs a click");

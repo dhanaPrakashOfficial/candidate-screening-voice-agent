@@ -5,33 +5,52 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>candidate-screening-voice-agent</title>
 
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+
   <link rel="stylesheet" href="./css/tokens.css" />
   <link rel="stylesheet" href="./css/main.css" />
 
   <script type="module" src="./js/main.js"></script>
 </head>
 <body>
-  <main class="page">
+  <div id="alerts" class="alerts"></div>
 
-    <h1 class="title">candidate-screening-voice-agent</h1>
+  <main class="app">
 
-    <div class="controls">
-      <button type="button" id="run-checks">check</button>
-      <button type="button" id="load-model" disabled>load model</button>
-      <button type="button" id="talk" disabled>hold to talk</button>
-      <button type="button" id="listen">listen</button>
-      <span class="meter" id="meter"></span>
-    </div>
+    <header class="hero">
+      <h1 class="hero__title">candidate-screening-voice-agent</h1>
+      <p class="hero__desc">
+        A lightweight, low-latency voice agent — it listens, thinks, and talks
+        back in a natural, interruptible conversation. Runs on an ordinary
+        laptop, with speech in and out handled on-device.
+      </p>
+    </header>
 
-    <div class="controls">
-      <label class="field">voice
-        <select id="voice"></select>
-      </label>
-      <input type="text" id="say-text" placeholder="type something and press say" />
-      <button type="button" id="say">say</button>
-    </div>
+    <section class="card">
+      <h2 class="card__title">Configuration</h2>
+      <div class="config__row">
+        <label class="field" for="voice">Voice</label>
+        <select id="voice" class="select"></select>
+      </div>
+      <div class="config__actions">
+        <button type="button" id="initiate" class="btn btn--primary">Initiate</button>
+        <span class="status" id="status" data-state="idle">
+          <span class="status__dot"></span>
+          <span class="status__label" id="status-label">idle</span>
+        </span>
+      </div>
+    </section>
 
-    <div class="log" id="log" role="log" aria-live="polite"></div>
+    <section class="card">
+      <h2 class="card__title">Conversation</h2>
+      <div class="conversation" id="conversation" role="log" aria-live="polite"></div>
+      <details class="syslog">
+        <summary>System log</summary>
+        <div class="syslog__body" id="log"></div>
+      </details>
+    </section>
 
   </main>
 </body>
