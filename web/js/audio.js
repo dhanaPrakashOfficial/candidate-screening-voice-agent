@@ -1,15 +1,7 @@
-/**
- * Microphone capture.
- *
- * Records while the talk button is held, then hands back plain audio samples.
- * Nothing here knows about speech recognition — it produces the one format
- * Whisper accepts and stops there.
- */
+// Microphone capture: records while the talk button is held, then returns
+// 16 kHz mono samples — the one format Whisper accepts.
 
-/** Whisper is trained on 16 kHz mono. Anything else has to be resampled. */
-const TARGET_SAMPLE_RATE = 16000;
-
-/** Small enough to update a meter smoothly, large enough to be a stable RMS. */
+const TARGET_SAMPLE_RATE = 16000; // Whisper is trained at 16 kHz mono
 const ANALYSER_FFT_SIZE = 1024;
 
 export async function createRecorder() {
@@ -32,7 +24,6 @@ export async function createRecorder() {
   let chunks = [];
 
   return {
-    /** Current loudness as 0..1, for the level meter. */
     level() {
       analyser.getFloatTimeDomainData(sampleBuffer);
       let sumOfSquares = 0;
@@ -49,7 +40,6 @@ export async function createRecorder() {
       mediaRecorder.start();
     },
 
-    /** Stops recording and resolves with 16 kHz mono samples. */
     async stop() {
       if (!mediaRecorder || mediaRecorder.state === "inactive") return null;
 
@@ -70,12 +60,8 @@ export async function createRecorder() {
   };
 }
 
-/**
- * MediaRecorder hands back compressed audio at the device's own sample rate.
- * Decoding it and rendering through an OfflineAudioContext fixed at 16 kHz
- * resamples and downmixes in one step, using the browser's own resampler
- * rather than a hand-rolled one.
- */
+// Rendering through an OfflineAudioContext fixed at 16 kHz resamples and
+// downmixes in one pass, using the browser's own resampler.
 async function decodeToMono16k(blob) {
   const encoded = await blob.arrayBuffer();
 
@@ -95,5 +81,4 @@ async function decodeToMono16k(blob) {
   return rendered.getChannelData(0);
 }
 
-/** Seconds of audio in a 16 kHz sample array. */
 export const durationOf = (samples) => samples.length / TARGET_SAMPLE_RATE;

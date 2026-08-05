@@ -95,10 +95,13 @@ input[type="text"]::placeholder { color: var(--rule); }
 .log div[data-kind="fail"] { color: var(--fail); }
 .log div[data-kind="warn"] { color: var(--warn); }
 
-/* What the user actually said — the point of the whole thing, so it gets the
-   only colour that isn't a status. */
-.log div[data-kind="said"] { color: var(--said); }
-.log div[data-kind="said"] time { visibility: hidden; }
+/* The two sides of the conversation: what the candidate said (transcribed in)
+   and what the agent said back (spoken out). The timestamp is hidden on both
+   so they read as dialogue rather than log lines. */
+.log div[data-kind="said"]  { color: var(--said); }
+.log div[data-kind="reply"] { color: var(--reply); }
+.log div[data-kind="said"] time,
+.log div[data-kind="reply"] time { visibility: hidden; }
 
 @media (max-width: 600px) {
   body { font-size: 12px; }

@@ -100,19 +100,32 @@ holds the API key. Only the purple box costs anything.
 
 ## Running it
 
+The conversation needs a free Groq API key — get one at
+[console.groq.com](https://console.groq.com). Set it as an environment
+variable:
+
+```
+setx GROQ_API_KEY "gsk_your_key"     # Windows; reopen the terminal afterwards
+```
+
+or copy `.env.example` to `.env` and paste it there.
+
+Then:
+
 ```
 python serve.py
 ```
 
-Then open <http://localhost:8000>, run the checks, load the model, and hold the
-button — or the spacebar — to talk. Python standard library only; nothing to
-install.
+Open <http://localhost:8000>, run the checks, load the model, and hold the
+button — or the spacebar — to talk.
 
-The speech model is downloaded once on first use and cached by the browser.
-Every run after that is fully offline.
+No `pip install`, no build step — the server is pure standard library. Speech
+recognition and speech both run in the browser; only the conversation itself
+goes to Groq. The speech model is downloaded once on first use and cached.
 
 ## Status
 
-Early. The machine check and local transcription work end to end. The
-conversation itself — the part that makes this an agent rather than a
-dictation box — is not built yet.
+Early, but the whole loop runs: you speak, it transcribes locally, the model
+replies, and it speaks the reply back. What's missing is what makes it good —
+it has no screening persona yet, and no sense of when you've finished talking
+(you hold a button). Those are next.

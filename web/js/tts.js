@@ -1,19 +1,9 @@
-/**
- * Speech output, using the browser's built-in speechSynthesis.
- *
- * These are the operating system's own voices — free, offline, instant, and
- * robotic. That last part is deliberate for now: it is the same bet as
- * whisper-tiny, a crude honest placeholder that proves the wiring, with a
- * natural-sounding voice as a known later upgrade. Nothing here leaves the
- * machine.
- */
+// Speech output via the browser's built-in speechSynthesis — the OS voices.
+// Free, offline, and robotic; a natural voice is a later upgrade.
 
 const synth = window.speechSynthesis;
 
-/**
- * Voices load asynchronously in Chrome — getVoices() is empty on the first
- * call and fills in later, the same quirk the readiness check works around.
- */
+// Voices load asynchronously in Chrome — getVoices() is empty on the first call.
 export function listVoices(timeoutMs = 1500) {
   return new Promise((resolve) => {
     const existing = synth.getVoices();
@@ -30,10 +20,7 @@ export function listVoices(timeoutMs = 1500) {
   });
 }
 
-/**
- * A sensible default: a locally installed English voice, since those speak
- * with no network round trip. Falls back to any English voice, then anything.
- */
+// Prefer a locally installed English voice; fall back to any English, then any.
 export function pickDefault(voices) {
   return voices.find((v) => v.lang.startsWith("en") && v.localService)
       ?? voices.find((v) => v.lang.startsWith("en"))
@@ -41,13 +28,7 @@ export function pickDefault(voices) {
       ?? null;
 }
 
-/**
- * Speaks text and resolves when it finishes.
- *
- * Cancels anything already playing first, so a new turn interrupts the old one
- * rather than queuing behind it — which is what a real conversation needs, and
- * what barge-in will build on later.
- */
+// Cancels anything already playing so a new turn interrupts the old one.
 export function speak(text, { voice, rate = 1, pitch = 1 } = {}) {
   return new Promise((resolve, reject) => {
     if (!text) {
@@ -63,8 +44,7 @@ export function speak(text, { voice, rate = 1, pitch = 1 } = {}) {
 
     utterance.addEventListener("end", () => resolve());
     utterance.addEventListener("error", (event) => {
-      // Cancelling to start a new turn fires "interrupted"/"canceled" on the
-      // utterance being replaced. That is expected, not a failure.
+      // cancel() fires "interrupted"/"canceled" on the replaced utterance.
       if (event.error === "interrupted" || event.error === "canceled") resolve();
       else reject(new Error(event.error));
     });
