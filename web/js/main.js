@@ -2,6 +2,7 @@
 
 import { CHECKS, STATUS } from "./checks.js";
 import { createRecorder, durationOf } from "./audio.js";
+import { createVAD } from "./vad.js";
 import * as stt from "./stt.js";
 import * as tts from "./tts.js";
 import * as brain from "./brain.js";
@@ -19,6 +20,10 @@ const state = {
   meterFrame: null,
   voices: [],
   history: [], // the running conversation, as { role, content } turns
+  vad: null,
+  listening: false,
+  processing: false, // mid transcribe+reply — ignore new speech until done
+  speaking: false, // agent's voice is playing — a new turn interrupts it
 };
 
 /* ---------- speech output ---------- */
@@ -126,6 +131,45 @@ async function startTalking() {
   }
 }
 
+// One turn: transcribe the speech, get a reply, speak it. Shared by hold-to-talk
+// and the hands-free VAD loop. The processing guard drops overlapping turns; the
+// speaking flag lets onSpeechStart interrupt playback.
+async function handleUtterance(samples, seconds) {
+  if (state.processing) {
+    ui.log("  (still on the last turn — ignored)", "warn");
+    return;
+  }
+  state.processing = true;
+
+  let reply = null;
+  try {
+    const t0 = performance.now();
+    const text = await stt.transcribe(samples, seconds);
+    if (!text) {
+      ui.log(`no speech in ${seconds.toFixed(1)}s of audio`, "warn");
+      return;
+    }
+    ui.log(`> ${text}`, "said");
+    ui.log(`  transcribed in ${Math.round(performance.now() - t0)}ms`);
+    state.history.push({ role: "user", content: text });
+
+    const t1 = performance.now();
+    reply = await brain.reply(state.history);
+    state.history.push({ role: "assistant", content: reply });
+    ui.log(`< ${reply}`, "reply");
+    ui.log(`  replied in ${Math.round(performance.now() - t1)}ms`);
+  } catch (error) {
+    ui.log(`turn failed: ${error.message}`, "fail");
+    return;
+  } finally {
+    state.processing = false;
+  }
+
+  state.speaking = true;
+  await say(reply);
+  state.speaking = false;
+}
+
 async function stopTalking() {
   if (!state.recorder) return;
 
@@ -134,53 +178,15 @@ async function stopTalking() {
   ui.setRecording(false);
   ui.setTalkEnabled(false);
 
-  let transcript = null;
   try {
     const samples = await state.recorder.stop();
     if (!samples) {
       ui.log("nothing recorded", "warn");
       return;
     }
-
-    const seconds = durationOf(samples);
-    const startedAt = performance.now();
-    const text = await stt.transcribe(samples, seconds);
-    const elapsed = Math.round(performance.now() - startedAt);
-
-    if (!text) {
-      ui.log(`no speech in ${seconds.toFixed(1)}s of audio`, "warn");
-      return;
-    }
-
-    ui.log(`> ${text}`, "said");
-    ui.log(`  ${seconds.toFixed(1)}s audio, transcribed in ${elapsed}ms`);
-    transcript = text;
-  } catch (error) {
-    ui.log(`transcription failed: ${error.message}`, "fail");
+    await handleUtterance(samples, durationOf(samples));
   } finally {
     ui.setTalkEnabled(true);
-  }
-
-  // Send the turn to the brain, then speak the reply. Talk stays disabled until
-  // the reply is back so a second turn can't start mid-answer.
-  if (transcript) {
-    state.history.push({ role: "user", content: transcript });
-    ui.setTalkEnabled(false);
-
-    try {
-      const startedAt = performance.now();
-      const reply = await brain.reply(state.history);
-      const elapsed = Math.round(performance.now() - startedAt);
-
-      state.history.push({ role: "assistant", content: reply });
-      ui.log(`< ${reply}`, "reply");
-      ui.log(`  replied in ${elapsed}ms`);
-      await say(reply);
-    } catch (error) {
-      ui.log(`brain failed: ${error.message}`, "fail");
-    } finally {
-      ui.setTalkEnabled(true);
-    }
   }
 }
 
@@ -192,12 +198,68 @@ function meterLoop() {
   tick();
 }
 
+/* ---------- hands-free conversation (VAD) ---------- */
+
+// Minimal end-to-end loop: VAD hears you stop, transcribe → reply → speak, and
+// if you talk while it is speaking, onSpeechStart cuts the playback off. Rough
+// on purpose — self-triggering on its own voice and threshold tuning are the
+// next commits.
+async function toggleListen() {
+  if (state.listening) {
+    state.vad?.pause();
+    state.listening = false;
+    tts.stop();
+    state.speaking = false;
+    ui.setListening(false);
+    ui.log("stopped listening");
+    return;
+  }
+
+  if (!stt.isLoaded()) {
+    ui.log("load the model first — it transcribes what you say", "warn");
+    return;
+  }
+
+  ui.setListening(true, "starting");
+  ui.log("starting voice activity detection…");
+
+  try {
+    if (!state.vad) {
+      state.vad = await createVAD({
+        onSpeechStart: () => {
+          if (state.speaking) {
+            tts.stop();
+            state.speaking = false;
+            ui.log("  (interrupted)", "warn");
+          }
+          ui.setListening(true, "speech");
+        },
+        onSpeechEnd: async (audio) => {
+          if (state.listening) ui.setListening(true, "thinking");
+          await handleUtterance(audio, durationOf(audio));
+          if (state.listening) ui.setListening(true, "listening");
+        },
+        onMisfire: () => ui.log("  (too short — ignored)", "warn"),
+      });
+    }
+    state.vad.start();
+    state.listening = true;
+    ui.setListening(true, "listening");
+    ui.log("listening — just talk; it replies, and you can talk over it", "ok");
+  } catch (error) {
+    state.listening = false;
+    ui.setListening(false);
+    ui.log(`could not start VAD: ${error.message}`, "fail");
+  }
+}
+
 /* ---------- wiring ---------- */
 
 ui.resetLevel();
 ui.onRun(runChecks);
 ui.onLoad(loadModel);
 ui.onTalk({ onStart: startTalking, onStop: stopTalking });
+ui.onListen(toggleListen);
 
 // Speech output needs no mic and no model, so it works from page load.
 ui.onSay(() => { const text = ui.sayText(); if (text) say(text); });

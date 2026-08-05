@@ -10,6 +10,7 @@ const el = {
   run: document.getElementById("run-checks"),
   load: document.getElementById("load-model"),
   talk: document.getElementById("talk"),
+  listen: document.getElementById("listen"),
   voice: document.getElementById("voice"),
   sayText: document.getElementById("say-text"),
   say: document.getElementById("say"),
@@ -62,6 +63,12 @@ export function setRecording(on) {
 
 export const onRun = (fn) => el.run.addEventListener("click", fn);
 export const onLoad = (fn) => el.load.addEventListener("click", fn);
+export const onListen = (fn) => el.listen.addEventListener("click", fn);
+
+export function setListening(on, label = "") {
+  el.listen.dataset.on = String(on);
+  el.listen.textContent = on ? `listening${label ? ` — ${label}` : ""}` : "listen";
+}
 
 /* ---------- speech output ---------- */
 

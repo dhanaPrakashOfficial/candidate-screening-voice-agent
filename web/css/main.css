@@ -54,6 +54,7 @@ button:hover:not(:disabled)::after,  button:focus-visible::after { color: var(--
 button:disabled { color: var(--dim); cursor: not-allowed; }
 
 button[data-recording="true"] { color: var(--fail); }
+button[data-on="true"] { color: var(--ok); }
 
 .meter { color: var(--dim); white-space: pre; margin-left: auto; }
 .meter[data-active="true"] { color: var(--ok); }
