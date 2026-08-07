@@ -3,7 +3,12 @@
 
 const el = {
   initiate: document.getElementById("initiate"),
+  endCall: document.getElementById("end-call"),
+  mute: document.getElementById("mute"),
   voice: document.getElementById("voice"),
+  model: document.getElementById("model"),
+  sensitivity: document.getElementById("sensitivity"),
+  sensitivityVal: document.getElementById("sensitivity-val"),
   status: document.getElementById("status"),
   statusLabel: document.getElementById("status-label"),
   conversation: document.getElementById("conversation"),
@@ -24,13 +29,47 @@ export function fillVoices(voices, defaultName) {
 }
 
 export const selectedVoice = () => el.voice.value;
+export const selectedModel = () => el.model.value;
+export const sensitivity = () => Number(el.sensitivity.value);
+
+export function fillModels(models, defaultId) {
+  el.model.replaceChildren(...models.map((m) => {
+    const option = document.createElement("option");
+    option.value = m.id;
+    option.textContent = m.label;
+    if (m.id === defaultId) option.selected = true;
+    return option;
+  }));
+}
+
 export const onInitiate = (fn) => el.initiate.addEventListener("click", fn);
+export const onEndCall = (fn) => el.endCall.addEventListener("click", fn);
+export const onMute = (fn) => el.mute.addEventListener("click", fn);
+
+export function onSensitivity(fn) {
+  el.sensitivity.addEventListener("input", () => {
+    el.sensitivityVal.textContent = el.sensitivity.value;
+    fn(Number(el.sensitivity.value));
+  });
+}
 
 /** mode: "idle" | "busy" | "active" */
 export function setInitiate(mode) {
   el.initiate.dataset.busy = String(mode === "busy");
-  el.initiate.disabled = mode === "busy";
-  el.initiate.textContent = mode === "active" ? "Stop" : "Initiate";
+  el.initiate.disabled = mode !== "idle"; // disabled while busy or in a call
+  el.initiate.textContent = "Initiate";
+}
+
+// End call + Mute only make sense during a call.
+export function setCallActive(active) {
+  el.endCall.disabled = !active;
+  el.mute.disabled = !active;
+  if (!active) setMuted(false);
+}
+
+export function setMuted(muted) {
+  el.mute.dataset.on = String(muted);
+  el.mute.textContent = muted ? "Unmute" : "Mute";
 }
 
 export function setStatus(stateName, label) {

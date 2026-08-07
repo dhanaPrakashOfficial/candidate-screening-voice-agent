@@ -20,7 +20,7 @@
   <main class="app">
 
     <header class="hero">
-      <h1 class="hero__title">candidate-screening-voice-agent</h1>
+      <!-- <h1 class="hero__title">candidate-screening-voice-agent</h1> -->
       <p class="hero__desc">
         A lightweight, low-latency voice agent — it listens, thinks, and talks
         back in a natural, interruptible conversation. Runs on an ordinary
@@ -30,12 +30,24 @@
 
     <section class="card">
       <h2 class="card__title">Configuration</h2>
-      <div class="config__row">
+      <div class="config__grid">
         <label class="field" for="voice">Voice</label>
         <select id="voice" class="select"></select>
+
+        <label class="field" for="model">Model</label>
+        <select id="model" class="select"></select>
+
+        <label class="field" for="sensitivity">Interruption sensitivity</label>
+        <div class="slider-row">
+          <input type="range" id="sensitivity" class="slider" min="0" max="100" value="50" />
+          <span class="slider-val" id="sensitivity-val">50</span>
+        </div>
       </div>
+
       <div class="config__actions">
         <button type="button" id="initiate" class="btn btn--primary">Initiate</button>
+        <button type="button" id="end-call" class="btn btn--danger" disabled>End call</button>
+        <button type="button" id="mute" class="btn btn--secondary" disabled>Mute</button>
         <span class="status" id="status" data-state="idle">
           <span class="status__dot"></span>
           <span class="status__label" id="status-label">idle</span>

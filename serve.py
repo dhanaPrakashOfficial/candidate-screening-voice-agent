@@ -25,8 +25,14 @@ WEB_ROOT = HERE / "web"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 # The fastest Groq model — a fast plausible reply beats a slow perfect one on a
-# call. Swap to llama-3.3-70b-versatile for quality at some cost in latency.
-GROQ_MODEL = "llama-3.1-8b-instant"
+# call. The client picks from these; anything else falls back to the default.
+DEFAULT_MODEL = "llama-3.1-8b-instant"
+ALLOWED_MODELS = {
+    "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.6-27b",
+}
 
 # No persona yet — just conversation. The rules are only practical: replies are
 # read aloud, so keep them short and free of markdown.
@@ -50,13 +56,13 @@ def load_dotenv(path):
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def ask_groq(api_key, messages):
+def ask_groq(api_key, messages, model):
     """Send the conversation to Groq and return the reply text."""
     body = json.dumps({
-        "model": GROQ_MODEL,
+        "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-        "temperature": 0.7,
-        "max_tokens": 200,
+        "temperature": 0.3,   # lower = more consistent, less made-up
+        "max_tokens": 300,
     }).encode("utf-8")
 
     request = urllib.request.Request(
@@ -110,8 +116,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.reply_json({"error": "no messages provided"}, 400)
             return
 
+        # Only honour models on the allowlist; anything else uses the default,
+        # so the client can't send an arbitrary model string.
+        model = payload.get("model")
+        if model not in ALLOWED_MODELS:
+            model = DEFAULT_MODEL
+
         try:
-            self.reply_json({"reply": ask_groq(api_key, messages)})
+            self.reply_json({"reply": ask_groq(api_key, messages, model)})
         except urllib.error.HTTPError as error:
             # Pass Groq's own error through — usually it says exactly what is
             # wrong (bad model name, rate limit, malformed request).

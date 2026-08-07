@@ -11,6 +11,14 @@ import * as ui from "./ui.js";
 
 const GREETING = "Hi there! I'm ready and listening — go ahead whenever you are.";
 
+// Selectable Groq models. The server validates against the same allowlist.
+const MODELS = [
+  { id: "llama-3.1-8b-instant",    label: "Llama 3.1 8B — fastest" },
+  { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B — smartest" },
+  { id: "openai/gpt-oss-20b",      label: "GPT-OSS 20B" },
+  { id: "qwen/qwen3.6-27b",        label: "Qwen 3.6 27B" },
+];
+
 const state = {
   webGPU: false,
   voices: [],
@@ -19,7 +27,24 @@ const state = {
   running: false,
   processing: false, // mid transcribe+reply — drop new speech until done
   speaking: false, // agent's voice is playing — new speech interrupts it
+  muted: false,
 };
+
+/* ---------- voice activity detection ---------- */
+
+// Slider 0..100 → VAD threshold. Higher sensitivity = lower threshold = easier
+// to trigger. Default (50) → 0.35, forgiving enough for quiet USB mics.
+function thresholdsFor(sens) {
+  const positive = 0.55 - (sens / 100) * 0.4; // 0.55 (calm) .. 0.15 (twitchy)
+  return {
+    positiveSpeechThreshold: positive,
+    negativeSpeechThreshold: Math.max(0.1, positive - 0.15),
+  };
+}
+
+function buildVad() {
+  return createVAD({ onSpeechStart, onSpeechEnd, onMisfire, ...thresholdsFor(ui.sensitivity()) });
+}
 
 /* ---------- speech output ---------- */
 
@@ -57,7 +82,7 @@ async function handleUtterance(samples, seconds) {
     state.history.push({ role: "user", content: text });
 
     const t1 = performance.now();
-    const reply = await brain.reply(state.history);
+    const reply = await brain.reply(state.history, ui.selectedModel());
     state.history.push({ role: "assistant", content: reply });
     ui.addTurn("agent", reply);
     ui.logSys(`replied in ${Math.round(performance.now() - t1)}ms`);
@@ -126,7 +151,7 @@ function onModelProgress(report) {
 /* ---------- initiate / stop ---------- */
 
 async function initiate() {
-  if (state.running) return stop();
+  if (state.running) return;
 
   ui.setInitiate("busy");
 
@@ -148,7 +173,7 @@ async function initiate() {
 
   ui.setStatus("loading", "starting microphone");
   try {
-    if (!state.vad) state.vad = await createVAD({ onSpeechStart, onSpeechEnd, onMisfire });
+    if (!state.vad) state.vad = await buildVad();
     state.vad.start();
   } catch (error) {
     ui.alert(`Couldn't start the microphone: ${error.message}`, "fail");
@@ -157,6 +182,7 @@ async function initiate() {
 
   state.running = true;
   ui.setInitiate("active");
+  ui.setCallActive(true);
 
   // The first output: greet, then hand over to listening.
   state.history.push({ role: "assistant", content: GREETING });
@@ -171,20 +197,52 @@ function stop() {
   tts.stop();
   state.running = false;
   state.speaking = false;
+  state.muted = false;
   ui.setStatus("idle", "idle");
   ui.setInitiate("idle");
-  ui.logSys("stopped");
+  ui.setCallActive(false);
+  ui.logSys("call ended");
 }
 
 function reset() {
   ui.setStatus("idle", "idle");
   ui.setInitiate("idle");
+  ui.setCallActive(false);
+}
+
+/* ---------- mute + live sensitivity ---------- */
+
+function toggleMute() {
+  if (!state.running) return;
+  state.muted = !state.muted;
+  if (state.muted) state.vad?.pause();
+  else state.vad?.start();
+  ui.setMuted(state.muted);
+  ui.logSys(state.muted ? "microphone muted" : "microphone unmuted");
+}
+
+// Rebuild the VAD with the new threshold. destroy() releases the old mic first,
+// so we don't stack streams. Debounced so dragging the slider doesn't thrash it.
+let sensitivityTimer = null;
+function onSensitivityChange() {
+  if (!state.running) return; // otherwise it just applies on the next Initiate
+  clearTimeout(sensitivityTimer);
+  sensitivityTimer = setTimeout(async () => {
+    try { state.vad?.destroy(); } catch { /* ignore */ }
+    state.vad = await buildVad();
+    if (!state.muted) state.vad.start();
+    ui.logSys(`interruption sensitivity → ${ui.sensitivity()}`);
+  }, 400);
 }
 
 /* ---------- wiring ---------- */
 
 ui.onInitiate(initiate);
+ui.onEndCall(stop);
+ui.onMute(toggleMute);
+ui.onSensitivity(onSensitivityChange);
 ui.setStatus("idle", "idle");
+ui.fillModels(MODELS, MODELS[0].id);
 
 tts.listVoices().then((voices) => {
   state.voices = voices;
