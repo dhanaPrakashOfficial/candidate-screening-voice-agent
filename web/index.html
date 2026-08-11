@@ -31,8 +31,11 @@
     <section class="card">
       <h2 class="card__title">Configuration</h2>
       <div class="config__grid">
-        <label class="field" for="voice">Voice</label>
-        <select id="voice" class="select"></select>
+        <label class="field" for="tts-engine">Speech</label>
+        <select id="tts-engine" class="select">
+          <option value="system">Microsoft — system voice</option>
+          <option value="fish">Fish Audio — cloud</option>
+        </select>
 
         <label class="field" for="model">Model</label>
         <select id="model" class="select"></select>

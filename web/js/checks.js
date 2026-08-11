@@ -197,6 +197,40 @@ export const CHECKS = [
   },
 
   {
+    id: "cloud-voice",
+    name: "Cloud voice",
+    // Only blocks the call when Fish Audio is the selected engine; otherwise a
+    // missing key is just something to mention. context.ttsEngine says which.
+    async run(context) {
+      const wanted = context.ttsEngine === "fish";
+      const softly = wanted ? STATUS.FAIL : STATUS.WARN;
+      const kind = wanted ? "fail" : "warn";
+
+      let health;
+      try {
+        const response = await fetch("/api/health");
+        if (!response.ok) throw new Error(`server returned ${response.status}`);
+        health = await response.json();
+      } catch (error) {
+        return { status: softly, detail: "server unreachable",
+                 notes: [note(`could not ask the server which keys it has: `
+                            + `${error.message}`, kind)] };
+      }
+
+      if (health.tts) {
+        return { status: STATUS.PASS, detail: "key present",
+                 notes: [note("Fish Audio key found on the server", "pass")] };
+      }
+      return {
+        status: softly,
+        detail: "no key",
+        notes: [note("FISH_API_KEY is not set on the server — set it and "
+                   + "restart, or choose the system voice instead", kind)],
+      };
+    },
+  },
+
+  {
     id: "webgpu",
     name: "WebGPU",
     optional: true,

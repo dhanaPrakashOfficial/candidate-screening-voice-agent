@@ -110,18 +110,27 @@ setx GROQ_API_KEY "gsk_your_key"     # Windows; reopen the terminal afterwards
 
 or copy `.env.example` to `.env` and paste it there.
 
+For a natural voice instead of the robotic built-in one, add a free
+[fish.audio](https://fish.audio) key — optional, and the only other thing that
+leaves the machine:
+
+```
+setx FISH_API_KEY "your_key"         # then pick "Fish Audio" in the Speech dropdown
+setx FISH_VOICE   "reference_id"     # optional — pins a specific voice
+```
+
 Then:
 
 ```
 python serve.py
 ```
 
-Open <http://localhost:8000>, run the checks, load the model, and hold the
-button — or the spacebar — to talk.
+It prints which of the two are configured. Open <http://localhost:8000>, run
+the checks, load the model, and hold the button — or the spacebar — to talk.
 
 No `pip install`, no build step — the server is pure standard library. Speech
-recognition and speech both run in the browser; only the conversation itself
-goes to Groq. The speech model is downloaded once on first use and cached.
+recognition runs in the browser, and so does speech output unless you choose
+the cloud voice. The speech model is downloaded once on first use and cached.
 
 ## Status
 

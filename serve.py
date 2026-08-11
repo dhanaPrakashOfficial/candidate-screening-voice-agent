@@ -1,13 +1,18 @@
 """Local server and conversation proxy for the candidate screening voice agent.
 
-Serves the web/ folder and proxies POST /api/chat to Groq. The proxy is the
-whole reason this is a server: the key stays here, in the server's environment,
-and the browser only ever talks to /api/chat — it never sees the key.
+Serves the web/ folder and proxies two APIs. The proxy is the whole reason this
+is a server: the keys stay here, in the server's environment, and the browser
+only ever talks to the local endpoints — it never sees a key.
+
+    POST /api/chat     the conversation      -> Groq        (GROQ_API_KEY)
+    POST /api/tts      cloud speech output   -> Fish Audio  (FISH_API_KEY)
+    GET  /api/health   which of those are configured
 
     python serve.py        # then open http://localhost:8000
 
 Needs GROQ_API_KEY in the environment (or a .env file). Free key at
-https://console.groq.com.
+https://console.groq.com. FISH_API_KEY is optional — without it the browser's
+system voice still works; see .env.example.
 """
 
 import argparse
@@ -23,6 +28,22 @@ HERE = Path(__file__).parent
 WEB_ROOT = HERE / "web"
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+# Fish Audio — cloud TTS. Needs FISH_API_KEY; a specific voice can be pinned
+# with FISH_VOICE (a reference_id from the fish.audio playground), else the
+# service's default voice is used. The free model tier keeps demos cheap.
+FISH_TTS_URL = "https://api.fish.audio/v1/tts"
+FISH_MODEL = "s2.1-pro-free"
+
+# Fish invents a fresh speaker for every request that doesn't name one, so an
+# unpinned agent sounds like a different person on each reply — and on each
+# resumed reply after an interruption. Pinning a reference_id keeps one voice
+# for the whole call. FISH_VOICE overrides this.
+DEFAULT_FISH_VOICE = "ca1c77bf09ee4497ac5cd97c5db1f6d5"  # "Indian", en
+
+# One reply is a sentence or two. A cap well above that is enough to stop a
+# runaway loop turning into a long, billable synthesis request.
+MAX_TTS_CHARS = 1000
 
 # The fastest Groq model — a fast plausible reply beats a slow perfect one on a
 # call. The client picks from these; anything else falls back to the default.
@@ -54,6 +75,21 @@ def load_dotenv(path):
             continue
         key, _, value = line.partition("=")
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def fish_voice():
+    """The reference_id to speak with — FISH_VOICE, else the pinned default.
+
+    Never returns None: a request without a voice gets a random speaker, which
+    is exactly what the pin exists to prevent.
+
+    A reference_id is an opaque id from the fish.audio playground. An "sk-"
+    prefix means an API key was pasted into FISH_VOICE by mistake: sending that
+    on as a voice fails every request, and it would reach the logs of both this
+    server and Fish. Drop it rather than forward it.
+    """
+    voice = (os.environ.get("FISH_VOICE") or "").strip()
+    return DEFAULT_FISH_VOICE if not voice or voice.startswith("sk-") else voice
 
 
 def ask_groq(api_key, messages, model):
@@ -93,10 +129,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_POST(self):
-        if self.path != "/api/chat":
+        if self.path == "/api/chat":
+            self.handle_chat()
+        elif self.path == "/api/tts":
+            self.handle_tts()
+        else:
             self.send_error(404)
-            return
-        self.handle_chat()
+
+    def do_GET(self):
+        if self.path == "/api/health":
+            # Which keys the server actually has, so the page can say so during
+            # its checks instead of failing halfway through a call. Reports
+            # presence only — a key is never sent to the browser.
+            self.reply_json({
+                "ok": True,
+                "chat": bool(os.environ.get("GROQ_API_KEY")),
+                "tts": bool(os.environ.get("FISH_API_KEY")),
+            })
+        else:
+            super().do_GET()
 
     def handle_chat(self):
         api_key = os.environ.get("GROQ_API_KEY")
@@ -132,6 +183,57 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except urllib.error.URLError as error:
             self.reply_json({"error": f"could not reach groq: {error.reason}"}, 502)
 
+    def handle_tts(self):
+        api_key = os.environ.get("FISH_API_KEY")
+        if not api_key:
+            self.reply_json({"error": "FISH_API_KEY is not set on the server"}, 503)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            text = (payload.get("text") or "").strip()
+        except (ValueError, json.JSONDecodeError):
+            self.reply_json({"error": "request body was not valid JSON"}, 400)
+            return
+
+        if not text:
+            self.reply_json({"error": "no text provided"}, 400)
+            return
+        if len(text) > MAX_TTS_CHARS:
+            self.reply_json({"error": f"text is longer than {MAX_TTS_CHARS} "
+                                      "characters"}, 400)
+            return
+
+        # "balanced" starts generating sooner than the default "normal" at a
+        # cost in quality small enough not to hear on a phone call.
+        # reference_id is always sent — that is what keeps the voice the same
+        # from one reply to the next.
+        body = {"text": text, "format": "mp3", "latency": "balanced",
+                "reference_id": fish_voice()}
+
+        request = urllib.request.Request(
+            FISH_TTS_URL,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}",
+                     "Content-Type": "application/json",
+                     "model": FISH_MODEL},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                audio = response.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")[:500]
+            self.reply_json({"error": f"fish audio returned {error.code}: {detail}"}, 502)
+        except urllib.error.URLError as error:
+            self.reply_json({"error": f"could not reach fish audio: {error.reason}"}, 502)
+
     def reply_json(self, obj, status=200):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
@@ -154,6 +256,18 @@ def main():
         print("WARNING: GROQ_API_KEY is not set — the conversation will not work.")
         print('  Set it with:  setx GROQ_API_KEY "gsk_..."   (then reopen the terminal)')
         print("  or copy .env.example to .env and add your key.")
+
+    if (os.environ.get("FISH_VOICE") or "").strip().startswith("sk-"):
+        print("WARNING: FISH_VOICE looks like an API key, not a voice — ignoring it.")
+        print("  The key belongs in FISH_API_KEY; FISH_VOICE takes a reference_id")
+        print("  from the fish.audio playground. Clear it with:  setx FISH_VOICE \"\"")
+
+    if os.environ.get("FISH_API_KEY"):
+        voice = fish_voice()
+        source = "pinned" if voice == DEFAULT_FISH_VOICE else "from FISH_VOICE"
+        print(f"cloud voice: Fish Audio {FISH_MODEL}, voice {voice} ({source})")
+    else:
+        print("cloud voice: off (no FISH_API_KEY) — the system voice still works.")
 
     handler = partial(Handler, directory=str(WEB_ROOT))
 

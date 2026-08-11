@@ -21,7 +21,6 @@ const MODELS = [
 
 const state = {
   webGPU: false,
-  voices: [],
   history: [],
   vad: null,
   running: false,
@@ -48,15 +47,12 @@ function buildVad() {
 
 /* ---------- speech output ---------- */
 
-function currentVoice() {
-  return state.voices.find((v) => v.name === ui.selectedVoice()) ?? null;
-}
-
 async function say(text) {
   state.speaking = true;
   try {
-    await tts.speak(text, { voice: currentVoice() });
+    await tts.speak(text, { engine: ui.ttsEngine() });
   } catch (error) {
+    ui.alert(`Speech failed: ${error.message}`, "fail");
     ui.logSys(`speech failed: ${error.message}`, "fail");
   } finally {
     state.speaking = false;
@@ -120,7 +116,9 @@ function onMisfire() {
 /* ---------- checks + model ---------- */
 
 async function runChecks() {
-  const context = {};
+  // Checks never read the DOM themselves, so anything they need to know about
+  // the current configuration is handed to them here.
+  const context = { ttsEngine: ui.ttsEngine() };
   const failures = [];
 
   for (const check of CHECKS) {
@@ -153,6 +151,7 @@ function onModelProgress(report) {
 async function initiate() {
   if (state.running) return;
 
+  tts.prepareAudio(); // unlock WebAudio within the click gesture (for Fish)
   ui.setInitiate("busy");
 
   ui.setStatus("checking", "checking your setup");
@@ -243,12 +242,3 @@ ui.onMute(toggleMute);
 ui.onSensitivity(onSensitivityChange);
 ui.setStatus("idle", "idle");
 ui.fillModels(MODELS, MODELS[0].id);
-
-tts.listVoices().then((voices) => {
-  state.voices = voices;
-  if (!voices.length) {
-    ui.alert("No speech voices are installed on this machine — the agent can't talk.", "warn");
-    return;
-  }
-  ui.fillVoices(voices, tts.pickDefault(voices)?.name);
-});

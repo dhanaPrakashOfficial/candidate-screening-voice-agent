@@ -5,7 +5,7 @@ const el = {
   initiate: document.getElementById("initiate"),
   endCall: document.getElementById("end-call"),
   mute: document.getElementById("mute"),
-  voice: document.getElementById("voice"),
+  ttsEngine: document.getElementById("tts-engine"),
   model: document.getElementById("model"),
   sensitivity: document.getElementById("sensitivity"),
   sensitivityVal: document.getElementById("sensitivity-val"),
@@ -18,17 +18,7 @@ const el = {
 
 /* ---------- config ---------- */
 
-export function fillVoices(voices, defaultName) {
-  el.voice.replaceChildren(...voices.map((v) => {
-    const option = document.createElement("option");
-    option.value = v.name;
-    option.textContent = `${v.name} (${v.lang})`;
-    if (v.name === defaultName) option.selected = true;
-    return option;
-  }));
-}
-
-export const selectedVoice = () => el.voice.value;
+export const ttsEngine = () => el.ttsEngine.value; // "system" | "fish"
 export const selectedModel = () => el.model.value;
 export const sensitivity = () => Number(el.sensitivity.value);
 
