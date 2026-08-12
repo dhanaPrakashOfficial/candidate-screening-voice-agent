@@ -114,10 +114,16 @@ For a natural voice instead of the robotic built-in one, add a free
 [fish.audio](https://fish.audio) key — optional, and the only other thing that
 leaves the machine:
 
+Add both to `.env`:
+
 ```
-setx FISH_API_KEY "your_key"         # then pick "Fish Audio" in the Speech dropdown
-setx FISH_VOICE   "reference_id"     # optional — pins a specific voice
+FISH_API_KEY=your_key                # then pick "Fish Audio" in the Speech dropdown
+FISH_VOICE_REF_ID=reference_id       # the voice it speaks with
 ```
+
+The reference_id comes from the fish.audio playground. Without one, Fish picks
+a new speaker for every reply and the agent changes person mid-call, so the
+readiness checks warn when it's missing.
 
 Then:
 

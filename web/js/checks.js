@@ -217,9 +217,19 @@ export const CHECKS = [
                             + `${error.message}`, kind)] };
       }
 
+      if (health.tts && !health.voice) {
+        // The call still works, but every reply comes back in a different
+        // voice — worth saying before the call rather than after.
+        return {
+          status: STATUS.WARN,
+          detail: "no voice pinned",
+          notes: [note("no FISH_VOICE_REF_ID is set — each reply will be spoken "
+                     + "by a different randomly chosen speaker", "warn")],
+        };
+      }
       if (health.tts) {
-        return { status: STATUS.PASS, detail: "key present",
-                 notes: [note("Fish Audio key found on the server", "pass")] };
+        return { status: STATUS.PASS, detail: "key and voice set",
+                 notes: [note("cloud voice ready, with a pinned speaker", "pass")] };
       }
       return {
         status: softly,

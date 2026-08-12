@@ -9,7 +9,22 @@ import * as tts from "./tts.js";
 import * as brain from "./brain.js";
 import * as ui from "./ui.js";
 
-const GREETING = "Hi there! I'm ready and listening — go ahead whenever you are.";
+const GREETING = "[happy] Hi there! I'm ready and listening — go ahead whenever you are.";
+
+// Delivery directions like "[happy]" are instructions for the voice, not words.
+// They go to the speech engine untouched, and are stripped from everything a
+// person reads or the model is shown again — a transcript full of brackets
+// looks broken, and markers fed back as history end up in the call summary.
+// The last two passes tidy up after a marker the model misplaced: one dropped
+// before a full stop leaves a gap, and one after a trailing comma leaves the
+// comma stranded ("have a great day, ." → "have a great day.").
+const DIRECTION = /\[[^\]\n]{1,30}\]/g;
+const unmarked = (text) => text
+  .replace(DIRECTION, "")
+  .replace(/\s+/g, " ")
+  .replace(/\s+([,.!?;:])/g, "$1")
+  .replace(/,\s*([.!?])/g, "$1")
+  .trim();
 
 // Selectable Groq models. The server validates against the same allowlist.
 const MODELS = [
@@ -47,10 +62,10 @@ function buildVad() {
 
 /* ---------- speech output ---------- */
 
-async function say(text) {
+async function say(text, onStart) {
   state.speaking = true;
   try {
-    await tts.speak(text, { engine: ui.ttsEngine() });
+    await tts.speak(text, { engine: ui.ttsEngine(), onStart });
   } catch (error) {
     ui.alert(`Speech failed: ${error.message}`, "fail");
     ui.logSys(`speech failed: ${error.message}`, "fail");
@@ -66,26 +81,37 @@ async function handleUtterance(samples, seconds) {
   state.processing = true;
   ui.setStatus("thinking", "thinking");
 
+  // The clock starts where the candidate stopped talking, because the gap they
+  // actually experience runs from there to the first sound of the reply.
+  const spokeAt = performance.now();
+  const ms = (since) => Math.round(performance.now() - since);
+
   try {
-    const t0 = performance.now();
     const text = await stt.transcribe(samples, seconds);
     if (!text) {
       ui.logSys(`no speech in ${seconds.toFixed(1)}s of audio`, "warn");
       return;
     }
+    const sttMs = ms(spokeAt);
     ui.addTurn("user", text);
-    ui.logSys(`transcribed in ${Math.round(performance.now() - t0)}ms`);
     state.history.push({ role: "user", content: text });
+    ui.logSys(`→ llm (${state.history.length} msgs): "${text}"`);
 
-    const t1 = performance.now();
+    const askedAt = performance.now();
     const reply = await brain.reply(state.history, ui.selectedModel());
-    state.history.push({ role: "assistant", content: reply });
-    ui.addTurn("agent", reply);
-    ui.logSys(`replied in ${Math.round(performance.now() - t1)}ms`);
+    const llmMs = ms(askedAt);
+    state.history.push({ role: "assistant", content: unmarked(reply) });
+    ui.addTurn("agent", unmarked(reply));
+    ui.logSys(`← llm: "${reply}"`);
 
     state.processing = false;
     ui.setStatus("speaking", "speaking");
-    await say(reply);
+    const sentAt = performance.now();
+    // Logged from inside the callback so tts is time-to-first-sound, not the
+    // length of the reply. A barge-in before playback means no line at all.
+    await say(reply, () => ui.logSys(
+      `stt ${sttMs}ms · llm ${llmMs}ms · tts ${ms(sentAt)}ms `
+      + `· end to end ${ms(spokeAt)}ms`));
   } catch (error) {
     ui.alert(`Something went wrong on that turn: ${error.message}`, "fail");
     ui.logSys(`turn failed: ${error.message}`, "fail");
@@ -164,7 +190,13 @@ async function initiate() {
 
   ui.setStatus("loading", "loading speech model");
   try {
-    if (!stt.isLoaded()) await stt.load({ useWebGPU: state.webGPU, onProgress: onModelProgress });
+    if (!stt.isLoaded()) {
+      await stt.load({ useWebGPU: state.webGPU, onProgress: onModelProgress });
+      ui.setStatus("loading", "warming up the speech model");
+      const warmedAt = performance.now();
+      await stt.warmUp();
+      ui.logSys(`speech model warmed in ${Math.round(performance.now() - warmedAt)}ms`);
+    }
   } catch (error) {
     ui.alert(`Couldn't load the speech model: ${error.message}`, "fail");
     return reset();
@@ -184,10 +216,12 @@ async function initiate() {
   ui.setCallActive(true);
 
   // The first output: greet, then hand over to listening.
-  state.history.push({ role: "assistant", content: GREETING });
-  ui.addTurn("agent", GREETING);
+  state.history.push({ role: "assistant", content: unmarked(GREETING) });
+  ui.addTurn("agent", unmarked(GREETING));
   ui.setStatus("speaking", "speaking");
-  await say(GREETING);
+  const greetedAt = performance.now();
+  await say(GREETING, () => ui.logSys(
+    `tts ${Math.round(performance.now() - greetedAt)}ms (greeting)`));
   if (state.running) ui.setStatus("listening", "listening");
 }
 

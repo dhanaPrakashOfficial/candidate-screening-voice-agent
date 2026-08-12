@@ -9,16 +9,97 @@
 const synth = window.speechSynthesis;
 
 let audioContext = null;
-let currentSource = null;   // active Fish playback node
-let settleCurrent = null;   // resolves whoever is awaiting that node
+let scheduled = [];         // Fish playback nodes queued on the audio clock
+let settleCurrent = null;   // resolves whoever is awaiting the reply
 let inflight = null;        // AbortController for an in-flight /api/tts request
 let generation = 0;         // bumped by stop(); invalidates in-flight work
 let systemVoice = null;     // chosen default system voice
+let playhead = null;        // audio-clock time the next fragment belongs at
+
+// A reply carries directions for how to say it: [speed=1.1] sets the pace of
+// what follows, [pause] and [breath] are beats of silence. Anything else in
+// brackets is dropped — the engine ignores what it doesn't know, and a
+// hallucinated direction should never be read out as words.
+const DIRECTION = /\[([a-z_]+)(?:=([0-9.]+))?\]/gi;
+const BEATS = { breath: 0.18, pause: 0.40 };
+
+// Splitting at each direction is what makes this fast as well as expressive:
+// speed is a per-request setting, so the reply has to be cut anyway — and once
+// it is cut, the first fragment can start playing while the rest is still
+// being synthesised.
+export function plan(text) {
+  const steps = [];
+  let speed = 1;
+  let cursor = 0;
+
+  // A direction dropped at the end of a sentence — which the model does — can
+  // leave a fragment of bare punctuation behind. Nothing to say, so nothing to
+  // spend a synthesis request on.
+  const speakable = (fragment) => /[a-z0-9]/i.test(fragment);
+  const add = (fragment) => {
+    if (!speakable(fragment)) return;
+    for (const sentence of bySentence(fragment.trim())) {
+      steps.push({ say: sentence, speed });
+    }
+  };
+
+  for (const match of text.matchAll(DIRECTION)) {
+    add(text.slice(cursor, match.index));
+    const [, name, value] = match;
+    const key = name.toLowerCase();
+    if (key === "speed" && value) speed = Number(value);
+    else if (key in BEATS) steps.push({ wait: BEATS[key] });
+    cursor = match.index + match[0].length;
+  }
+
+  add(text.slice(cursor));
+  return steps;
+}
+
+// Sentence ends are natural cut points, and cutting is what lets the first
+// words play while the rest is still being synthesised. Doing it here rather
+// than asking the model to mark it up means the speed-up happens on every
+// reply, not only the ones where a small model remembered to add a direction.
+const SENTENCE_END = /(?<=[.!?…])\s+/;
+const TOO_SHORT = 24; // a fragment below this costs more in seams than it saves
+
+function bySentence(fragment) {
+  const parts = [];
+  for (const piece of fragment.split(SENTENCE_END)) {
+    const sentence = piece.trim();
+    if (!sentence) continue;
+    const previous = parts[parts.length - 1];
+    // Glue a short tail onto its neighbour: "Right." on its own is a request
+    // and a seam for almost no audio.
+    if (previous && (sentence.length < TOO_SHORT || previous.length < TOO_SHORT)) {
+      parts[parts.length - 1] = `${previous} ${sentence}`;
+    } else {
+      parts.push(sentence);
+    }
+  }
+  return parts;
+}
 
 // Call from a user gesture (the Initiate click) so the browser allows playback.
 export function prepareAudio() {
   if (!audioContext) audioContext = new AudioContext();
   if (audioContext.state === "suspended") audioContext.resume();
+}
+
+// Queues a fragment on the audio clock, after whatever is already waiting there.
+// Returns its length in seconds, or 0 if there was nothing to play.
+function queue(buffer) {
+  if (!buffer || !audioContext) return 0;
+  // Behind the clock means synthesis lost the race; start now rather than
+  // scheduling in the past.
+  playhead = Math.max(playhead ?? 0, audioContext.currentTime);
+  const source = audioContext.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioContext.destination);
+  source.start(playhead);
+  scheduled.push(source);
+  playhead += buffer.duration;
+  return buffer.duration;
 }
 
 // Voices load asynchronously in Chrome — getVoices() is empty on the first call.
@@ -46,17 +127,22 @@ function pickDefault(voices) {
       ?? null;
 }
 
-export async function speak(text, { engine = "system" } = {}) {
+// onStart fires the moment sound actually begins, which is the number worth
+// timing — the promise itself only settles when playback is over, and that
+// includes however long the reply takes to say. It never fires if a barge-in
+// lands first.
+export async function speak(text, { engine = "system", onStart } = {}) {
   if (!text) return;
-  return engine === "fish" ? speakFish(text) : speakSystem(text);
+  return engine === "fish" ? speakFish(text, onStart) : speakSystem(text, onStart);
 }
 
-async function speakSystem(text) {
+async function speakSystem(text, onStart) {
   if (!systemVoice) systemVoice = pickDefault(await loadVoices());
   return new Promise((resolve, reject) => {
     synth.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     if (systemVoice) utterance.voice = systemVoice;
+    utterance.addEventListener("start", () => onStart?.());
     utterance.addEventListener("end", () => resolve());
     utterance.addEventListener("error", (event) => {
       if (event.error === "interrupted" || event.error === "canceled") resolve();
@@ -66,11 +152,11 @@ async function speakSystem(text) {
   });
 }
 
-// A reply is fetched, decoded, then played, and a barge-in can land in any of
-// those three windows. The node only exists in the third, so stop() alone can't
-// cancel the first two — hence the generation counter and the abort controller.
-async function speakFish(text) {
-  const mine = generation;
+// One fragment: fetched, decoded, ready to be placed on the audio clock. A
+// barge-in can land while fetching or while decoding, and the playback node
+// does not exist yet in either window — hence the generation check on the way
+// out and the abort controller on the way in.
+async function fetchFragment(text, speed, mine) {
   const controller = new AbortController();
   inflight = controller;
 
@@ -79,12 +165,12 @@ async function speakFish(text) {
     response = await fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, speed }),
       signal: controller.signal,
     });
   } catch (error) {
     // An interrupted reply is a normal outcome, not a failure to report.
-    if (error.name === "AbortError") return;
+    if (error.name === "AbortError") return null;
     throw error;
   } finally {
     if (inflight === controller) inflight = null;
@@ -96,40 +182,76 @@ async function speakFish(text) {
   }
 
   const bytes = await response.arrayBuffer();
-  if (generation !== mine) return; // interrupted while downloading
+  if (generation !== mine) return null;
 
   if (!audioContext) audioContext = new AudioContext();
   if (audioContext.state === "suspended") await audioContext.resume();
   const buffer = await audioContext.decodeAudioData(bytes);
-  if (generation !== mine) return; // interrupted while decoding
-
-  return new Promise((resolve) => {
-    endPlayback(); // never let two replies overlap
-    const source = audioContext.createBufferSource();
-    source.buffer = buffer;
-    source.connect(audioContext.destination);
-    source.onended = () => {
-      if (currentSource !== source) return; // superseded; already settled
-      currentSource = null;
-      settleCurrent = null;
-      resolve();
-    };
-    currentSource = source;
-    settleCurrent = resolve;
-    source.start();
-  });
+  return generation === mine ? buffer : null;
 }
 
-// Ends the playing node and releases whoever is awaiting it. Resolve, not
-// reject: being cut off mid-sentence is the expected end of a barged-in turn.
-function endPlayback() {
-  if (currentSource) {
-    try {
-      currentSource.onended = null;
-      currentSource.stop();
-    } catch { /* already stopped */ }
-    currentSource = null;
+// Speaks a reply fragment by fragment. Each is synthesised only when its turn
+// comes, so the caller hears the first words while the rest is still being
+// made — the whole reply never has to exist before anything is said.
+async function speakFish(text, onStart) {
+  const mine = generation;
+  const steps = plan(text);
+
+  let finished;
+  const done = new Promise((resolve) => { finished = resolve; });
+  settleCurrent = finished;
+
+  let spoke = false;
+
+  for (const step of steps) {
+    if (generation !== mine) return;
+
+    if (step.wait !== undefined) {
+      if (playhead !== null) playhead += step.wait;
+      continue;
+    }
+
+    const buffer = await fetchFragment(step.say, step.speed, mine);
+    if (!buffer || generation !== mine) return;
+
+    if (!queue(buffer)) return;
+
+    if (!spoke) {
+      spoke = true;
+      onStart?.();
+    }
+
+    const source = scheduled[scheduled.length - 1];
+
+    // Only the last fragment settles the reply.
+    source.onended = () => {
+      if (scheduled[scheduled.length - 1] !== source) return;
+      if (settleCurrent === finished) {
+        scheduled = [];
+        settleCurrent = null;
+        finished();
+      }
+    };
   }
+
+  // Nothing was said — an empty reply, or one that was all directions.
+  if (!spoke) finished();
+  return done;
+}
+
+// Ends every queued fragment and releases whoever is awaiting the reply.
+// Resolve, not reject: being cut off mid-sentence is the expected end of a
+// barged-in turn. Fragments scheduled for later must go too, or the rest of an
+// interrupted reply would still arrive on time.
+function endPlayback() {
+  for (const source of scheduled) {
+    try {
+      source.onended = null;
+      source.stop();
+    } catch { /* already stopped, or never started */ }
+  }
+  scheduled = [];
+  playhead = null;   // the next turn starts from the clock, not from this one
   const settle = settleCurrent;
   settleCurrent = null;
   settle?.();

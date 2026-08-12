@@ -16,11 +16,12 @@ system voice still works; see .env.example.
 """
 
 import argparse
+import http.client
 import http.server
 import json
 import os
-import urllib.error
-import urllib.request
+import threading
+import urllib.parse
 from functools import partial
 from pathlib import Path
 
@@ -29,17 +30,17 @@ WEB_ROOT = HERE / "web"
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-# Fish Audio — cloud TTS. Needs FISH_API_KEY; a specific voice can be pinned
-# with FISH_VOICE (a reference_id from the fish.audio playground), else the
-# service's default voice is used. The free model tier keeps demos cheap.
+# Fish Audio — cloud TTS. Needs FISH_API_KEY, and the voice it speaks with
+# comes from FISH_VOICE_REF_ID (see below). The free model tier keeps demos
+# cheap.
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 FISH_MODEL = "s2.1-pro-free"
 
-# Fish invents a fresh speaker for every request that doesn't name one, so an
-# unpinned agent sounds like a different person on each reply — and on each
-# resumed reply after an interruption. Pinning a reference_id keeps one voice
-# for the whole call. FISH_VOICE overrides this.
-DEFAULT_FISH_VOICE = "ca1c77bf09ee4497ac5cd97c5db1f6d5"  # "Indian", en
+# The voice comes from FISH_VOICE_REF_ID — a reference_id from the fish.audio
+# playground, kept in .env. It matters more than it looks: Fish invents a fresh
+# speaker for every request that doesn't name one, so without it the agent
+# sounds like a different person on each reply. The server says so loudly at
+# startup rather than letting that go unnoticed.
 
 # One reply is a sentence or two. A cap well above that is enough to stop a
 # runaway loop turning into a long, billable synthesis request.
@@ -63,6 +64,12 @@ SYSTEM_PROMPT = (
     "Do not use lists, markdown, or emoji — your words are read aloud."
 )
 
+# How the agent should sound, kept in a file so the voice can be tuned without
+# touching code. Everything after the sentinel is reference for us; sending the
+# engine's whole marker catalogue to the model only invites overacting.
+DELIVERY_PROMPT = HERE / "prompts" / "delivery.md"
+DELIVERY_SENTINEL = "<!-- reference-only below this line"
+
 
 def load_dotenv(path):
     """Load .env into the environment without overriding existing variables, so
@@ -78,43 +85,124 @@ def load_dotenv(path):
 
 
 def fish_voice():
-    """The reference_id to speak with — FISH_VOICE, else the pinned default.
+    """The reference_id from FISH_VOICE_REF_ID, or None if none is usable.
 
-    Never returns None: a request without a voice gets a random speaker, which
-    is exactly what the pin exists to prevent.
-
-    A reference_id is an opaque id from the fish.audio playground. An "sk-"
-    prefix means an API key was pasted into FISH_VOICE by mistake: sending that
-    on as a voice fails every request, and it would reach the logs of both this
-    server and Fish. Drop it rather than forward it.
+    An "sk-" prefix means an API key was pasted in by mistake: sending that on
+    as a voice fails every request, and it would reach the logs of both this
+    server and Fish. Drop it rather than forward it — a dropped voice costs
+    consistency, a forwarded key costs the key.
     """
-    voice = (os.environ.get("FISH_VOICE") or "").strip()
-    return DEFAULT_FISH_VOICE if not voice or voice.startswith("sk-") else voice
+    voice = (os.environ.get("FISH_VOICE_REF_ID") or "").strip()
+    return None if not voice or voice.startswith("sk-") else voice
+
+
+def system_prompt():
+    """The base prompt plus the delivery instructions, if that file is there.
+
+    Read per turn rather than cached: it costs nothing next to the API call
+    that follows, and it means editing the prompt takes effect on the next
+    reply instead of on the next restart. A missing or unreadable file just
+    means the agent speaks without directions.
+    """
+    try:
+        delivery = DELIVERY_PROMPT.read_text(encoding="utf-8")
+    except OSError:
+        return SYSTEM_PROMPT
+    delivery = delivery.split(DELIVERY_SENTINEL)[0].strip()
+    return f"{SYSTEM_PROMPT}\n\n{delivery}" if delivery else SYSTEM_PROMPT
+
+
+class UpstreamError(Exception):
+    """A non-2xx reply from an upstream API, with its own message kept intact —
+    it usually says exactly what is wrong."""
+
+    def __init__(self, status, detail):
+        super().__init__(f"{status}: {detail}")
+        self.status = status
+        self.detail = detail
+
+
+class Connections:
+    """Keeps HTTPS connections open between turns.
+
+    A new TLS handshake to the speech API costs around 700ms, paid on every
+    single reply — the largest saving available for the least risk. Idle
+    connections are pooled per host and handed back after use.
+
+    Servers close idle keep-alives whenever they like, so a request that fails
+    on a reused connection is retried once on a fresh one. Only the retry can
+    be trusted to mean the upstream is genuinely unreachable.
+    """
+
+    IDLE_LIMIT = 4  # per host; a call needs one or two at a time, not many
+
+    def __init__(self):
+        self._idle = {}
+        self._lock = threading.Lock()
+
+    def _take(self, host, timeout):
+        with self._lock:
+            waiting = self._idle.get(host)
+            if waiting:
+                return waiting.pop(), True
+        return http.client.HTTPSConnection(host, timeout=timeout), False
+
+    def _give_back(self, host, connection):
+        with self._lock:
+            waiting = self._idle.setdefault(host, [])
+            if len(waiting) < self.IDLE_LIMIT:
+                waiting.append(connection)
+                return
+        connection.close()
+
+    def post(self, url, body, headers, timeout=30):
+        """POST and return (status, body_bytes). Raises OSError if unreachable."""
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+
+        for attempt in (1, 2):
+            connection, reused = self._take(parts.netloc, timeout)
+            try:
+                connection.request("POST", path, body=body, headers=headers)
+                response = connection.getresponse()
+                payload = response.read()
+                status = response.status
+            except (OSError, http.client.HTTPException):
+                connection.close()
+                # A reused connection can be closed underneath us; that is not
+                # an outage. A fresh one failing is.
+                if reused and attempt == 1:
+                    continue
+                raise
+            self._give_back(parts.netloc, connection)
+            return status, payload
+        raise OSError("upstream connection could not be established")
+
+
+UPSTREAM = Connections()
 
 
 def ask_groq(api_key, messages, model):
     """Send the conversation to Groq and return the reply text."""
     body = json.dumps({
         "model": model,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+        "messages": [{"role": "system", "content": system_prompt()}, *messages],
         "temperature": 0.3,   # lower = more consistent, less made-up
         "max_tokens": 300,
     }).encode("utf-8")
 
-    request = urllib.request.Request(
-        GROQ_URL,
-        data=body,
-        headers={"Authorization": f"Bearer {api_key}",
-                 "Content-Type": "application/json",
-                 # Groq sits behind Cloudflare, which blocks the default
-                 # "Python-urllib/x.y" agent with a 1010 error. A normal
-                 # User-Agent is enough to get through.
-                 "User-Agent": "candidate-screening-voice-agent/0.1"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.loads(response.read())
-    return data["choices"][0]["message"]["content"].strip()
+    status, payload = UPSTREAM.post(
+        GROQ_URL, body,
+        {"Authorization": f"Bearer {api_key}",
+         "Content-Type": "application/json",
+         # Groq sits behind Cloudflare, which blocks the default
+         # "Python-urllib/x.y" agent with a 1010 error. A normal
+         # User-Agent is enough to get through.
+         "User-Agent": "candidate-screening-voice-agent/0.1"})
+
+    if status != 200:
+        raise UpstreamError(status, payload.decode("utf-8", "replace")[:500])
+    return json.loads(payload)["choices"][0]["message"]["content"].strip()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -145,6 +233,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "ok": True,
                 "chat": bool(os.environ.get("GROQ_API_KEY")),
                 "tts": bool(os.environ.get("FISH_API_KEY")),
+                "voice": bool(fish_voice()),
             })
         else:
             super().do_GET()
@@ -175,13 +264,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
         try:
             self.reply_json({"reply": ask_groq(api_key, messages, model)})
-        except urllib.error.HTTPError as error:
+        except UpstreamError as error:
             # Pass Groq's own error through — usually it says exactly what is
             # wrong (bad model name, rate limit, malformed request).
-            detail = error.read().decode("utf-8", "replace")[:500]
-            self.reply_json({"error": f"groq returned {error.code}: {detail}"}, 502)
-        except urllib.error.URLError as error:
-            self.reply_json({"error": f"could not reach groq: {error.reason}"}, 502)
+            self.reply_json({"error": f"groq returned {error}"}, 502)
+        except OSError as error:
+            self.reply_json({"error": f"could not reach groq: {error}"}, 502)
 
     def handle_tts(self):
         api_key = os.environ.get("FISH_API_KEY")
@@ -207,32 +295,40 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
         # "balanced" starts generating sooner than the default "normal" at a
         # cost in quality small enough not to hear on a phone call.
-        # reference_id is always sent — that is what keeps the voice the same
-        # from one reply to the next.
-        body = {"text": text, "format": "mp3", "latency": "balanced",
-                "reference_id": fish_voice()}
+        body = {"text": text, "format": "mp3", "latency": "balanced"}
+        # Sending a reference_id is what keeps the voice the same from one
+        # reply to the next. Without one Fish picks a new speaker each time.
+        voice = fish_voice()
+        if voice:
+            body["reference_id"] = voice
 
-        request = urllib.request.Request(
-            FISH_TTS_URL,
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Authorization": f"Bearer {api_key}",
-                     "Content-Type": "application/json",
-                     "model": FISH_MODEL},
-            method="POST",
-        )
+        # Pace for this fragment, set by a [speed=...] direction in the reply.
+        # Clamped to what the API accepts, so a hallucinated number can't turn
+        # into a 400 halfway through a sentence.
+        speed = payload.get("speed")
+        if isinstance(speed, (int, float)):
+            body["prosody"] = {"speed": max(0.5, min(2.0, float(speed)))}
+
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                audio = response.read()
-            self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
-            self.send_header("Content-Length", str(len(audio)))
-            self.end_headers()
-            self.wfile.write(audio)
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")[:500]
-            self.reply_json({"error": f"fish audio returned {error.code}: {detail}"}, 502)
-        except urllib.error.URLError as error:
-            self.reply_json({"error": f"could not reach fish audio: {error.reason}"}, 502)
+            status, audio = UPSTREAM.post(
+                FISH_TTS_URL, json.dumps(body).encode("utf-8"),
+                {"Authorization": f"Bearer {api_key}",
+                 "Content-Type": "application/json",
+                 "model": FISH_MODEL})
+        except OSError as error:
+            self.reply_json({"error": f"could not reach fish audio: {error}"}, 502)
+            return
+
+        if status != 200:
+            detail = audio.decode("utf-8", "replace")[:500]
+            self.reply_json({"error": f"fish audio returned {status}: {detail}"}, 502)
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", str(len(audio)))
+        self.end_headers()
+        self.wfile.write(audio)
 
     def reply_json(self, obj, status=200):
         body = json.dumps(obj).encode("utf-8")
@@ -257,15 +353,20 @@ def main():
         print('  Set it with:  setx GROQ_API_KEY "gsk_..."   (then reopen the terminal)')
         print("  or copy .env.example to .env and add your key.")
 
-    if (os.environ.get("FISH_VOICE") or "").strip().startswith("sk-"):
-        print("WARNING: FISH_VOICE looks like an API key, not a voice — ignoring it.")
-        print("  The key belongs in FISH_API_KEY; FISH_VOICE takes a reference_id")
-        print("  from the fish.audio playground. Clear it with:  setx FISH_VOICE \"\"")
+    if (os.environ.get("FISH_VOICE_REF_ID") or "").strip().startswith("sk-"):
+        print("WARNING: FISH_VOICE_REF_ID looks like an API key, not a voice —")
+        print("  ignoring it. The key belongs in FISH_API_KEY; this one takes a")
+        print("  reference_id from the fish.audio playground.")
 
     if os.environ.get("FISH_API_KEY"):
         voice = fish_voice()
-        source = "pinned" if voice == DEFAULT_FISH_VOICE else "from FISH_VOICE"
-        print(f"cloud voice: Fish Audio {FISH_MODEL}, voice {voice} ({source})")
+        if voice:
+            print(f"cloud voice: Fish Audio {FISH_MODEL}, voice {voice}")
+        else:
+            print(f"cloud voice: Fish Audio {FISH_MODEL}, NO VOICE PINNED")
+            print("  Every reply will be spoken by a different, randomly chosen")
+            print("  speaker. Pick a voice in the fish.audio playground and put")
+            print("  its reference_id in .env as FISH_VOICE_REF_ID.")
     else:
         print("cloud voice: off (no FISH_API_KEY) — the system voice still works.")
 

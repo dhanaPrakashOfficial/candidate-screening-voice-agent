@@ -35,6 +35,18 @@ export async function load({ useWebGPU = false, onProgress } = {}) {
   return { model: MODEL_ID, backend: useWebGPU ? "webgpu" : "wasm" };
 }
 
+// The first real transcription of a session costs several seconds while the
+// graph compiles — measured at 9.5s against ~1.1s warm. Spending that here,
+// where the page is already visibly loading, keeps it off the candidate's
+// first answer, which is the one that makes the impression.
+export async function warmUp() {
+  if (!transcriber) return;
+  const oneSecond = new Float32Array(16000);
+  try {
+    await transcriber(oneSecond, TRANSCRIBE_OPTS);
+  } catch { /* a failed warm-up is not a failed load */ }
+}
+
 export async function transcribe(samples, seconds) {
   if (!transcriber) throw new Error("model not loaded");
   if (seconds < MINIMUM_SECONDS) return null;
