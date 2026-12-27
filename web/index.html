@@ -29,12 +29,53 @@
     </header>
 
     <section class="card">
+      <h2 class="card__title">The call</h2>
+
+      <h3 class="group__title">Candidate</h3>
+      <div class="config__grid config__grid--call">
+        <label class="field" for="candidate">Name</label>
+        <input type="text" id="candidate" class="input" />
+
+        <label class="field field--top" for="candidate-brief">About them</label>
+        <textarea id="candidate-brief" class="input input--lines" rows="3"></textarea>
+      </div>
+
+      <h3 class="group__title">Recruiter</h3>
+      <div class="config__grid config__grid--call">
+        <label class="field" for="recruiter">Name</label>
+        <input type="text" id="recruiter" class="input" />
+
+        <label class="field" for="company">Company</label>
+        <input type="text" id="company" class="input" />
+
+        <label class="field" for="role">Role</label>
+        <input type="text" id="role" class="input" />
+
+        <label class="field field--top" for="role-brief">What it needs</label>
+        <textarea id="role-brief" class="input input--lines" rows="3"></textarea>
+      </div>
+
+      <h3 class="group__title">Checklist</h3>
+      <div class="config__grid config__grid--call">
+        <label class="field field--top" for="checklist">Must find out</label>
+        <textarea id="checklist" class="input input--lines" rows="8"></textarea>
+      </div>
+
+      <p class="hint">
+        Everything the agent knows. It won't go beyond this — anything else, it
+        says the team will follow up by mail. The checklist is one item per
+        line; the agent won't end the call until each is answered, unless the
+        candidate declines or turns abusive.
+      </p>
+    </section>
+
+    <section class="card">
       <h2 class="card__title">Configuration</h2>
       <div class="config__grid">
         <label class="field" for="tts-engine">Speech</label>
         <select id="tts-engine" class="select">
           <option value="system">Microsoft — system voice</option>
-          <option value="fish">Fish Audio — cloud</option>
+          <option value="fish" selected>Fish Audio — cloud</option>
         </select>
 
         <label class="field" for="model">Model</label>
@@ -44,6 +85,12 @@
         <div class="slider-row">
           <input type="range" id="sensitivity" class="slider" min="0" max="100" value="50" />
           <span class="slider-val" id="sensitivity-val">50</span>
+        </div>
+
+        <label class="field" for="ambience">Room ambience</label>
+        <div class="slider-row">
+          <input type="range" id="ambience" class="slider" min="0" max="100" value="40" />
+          <span class="slider-val" id="ambience-val">40</span>
         </div>
       </div>
 
@@ -56,6 +103,12 @@
           <span class="status__label" id="status-label">idle</span>
         </span>
       </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card__title">Checklist <span class="card__meta" id="checklist-count"></span></h2>
+      <ol class="checklist" id="checklist-progress"></ol>
+      <p class="conduct" id="conduct" hidden></p>
     </section>
 
     <section class="card">

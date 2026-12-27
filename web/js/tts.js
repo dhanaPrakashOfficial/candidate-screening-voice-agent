@@ -6,6 +6,8 @@
 // canceller can hear and cancel it. The system voice can't be cancelled (it
 // plays outside the browser's audio pipeline), so barge-in there wants headphones.
 
+import { voiceInput } from "./ambience.js";
+
 const synth = window.speechSynthesis;
 
 let audioContext = null;
@@ -21,7 +23,18 @@ let playhead = null;        // audio-clock time the next fragment belongs at
 // brackets is dropped — the engine ignores what it doesn't know, and a
 // hallucinated direction should never be read out as words.
 const DIRECTION = /\[([a-z_]+)(?:=([0-9.]+))?\]/gi;
-const BEATS = { breath: 0.18, pause: 0.40 };
+const BEATS = { breath: 0.18, pause: 0.40 }; // ±20% each time, never a fixed beat
+
+// People never say two sentences at exactly the same pace. Each sentence gets
+// a small random drift (±4%) around the speed the model asked for — enough to
+// break the metronome, too little to hear as a change of speed.
+// Fish's natural pace reads slow on a phone call, and the model mostly asks
+// for 0.9-1.05. This lifts every Fish fragment by the same factor, so the
+// model's relative pacing (slower for a name, faster for the routine middle)
+// still holds — it just all happens quicker. 1 = Fish's own speed.
+const FISH_PACE = 1.15;
+
+const humanise = (speed) => Math.round(speed * (0.96 + Math.random() * 0.08) * 100) / 100;
 
 // Splitting at each direction is what makes this fast as well as expressive:
 // speed is a per-request setting, so the reply has to be cut anyway — and once
@@ -39,7 +52,7 @@ export function plan(text) {
   const add = (fragment) => {
     if (!speakable(fragment)) return;
     for (const sentence of bySentence(fragment.trim())) {
-      steps.push({ say: sentence, speed });
+      steps.push({ say: sentence, speed: humanise(speed) });
     }
   };
 
@@ -48,7 +61,7 @@ export function plan(text) {
     const [, name, value] = match;
     const key = name.toLowerCase();
     if (key === "speed" && value) speed = Number(value);
-    else if (key in BEATS) steps.push({ wait: BEATS[key] });
+    else if (key in BEATS) steps.push({ wait: BEATS[key] * (0.8 + Math.random() * 0.4) });
     cursor = match.index + match[0].length;
   }
 
@@ -84,6 +97,7 @@ function bySentence(fragment) {
 export function prepareAudio() {
   if (!audioContext) audioContext = new AudioContext();
   if (audioContext.state === "suspended") audioContext.resume();
+  return audioContext;
 }
 
 // Queues a fragment on the audio clock, after whatever is already waiting there.
@@ -95,7 +109,9 @@ function queue(buffer) {
   playhead = Math.max(playhead ?? 0, audioContext.currentTime);
   const source = audioContext.createBufferSource();
   source.buffer = buffer;
-  source.connect(audioContext.destination);
+  // Through the room (ambience.js) rather than straight out, so the voice
+  // carries a little reverb and sits in the same space as the room tone.
+  source.connect(voiceInput(audioContext));
   source.start(playhead);
   scheduled.push(source);
   playhead += buffer.duration;
@@ -138,9 +154,13 @@ export async function speak(text, { engine = "system", onStart } = {}) {
 
 async function speakSystem(text, onStart) {
   if (!systemVoice) systemVoice = pickDefault(await loadVoices());
+  // The system voice reads everything it is given, so directions have to come
+  // out first or "[speed=0.9]" is spoken as "speed equals zero point nine".
+  const words = plan(text).filter((step) => step.say).map((step) => step.say).join(" ");
+  if (!words) return;
   return new Promise((resolve, reject) => {
     synth.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(words);
     if (systemVoice) utterance.voice = systemVoice;
     utterance.addEventListener("start", () => onStart?.());
     utterance.addEventListener("end", () => resolve());
@@ -211,7 +231,8 @@ async function speakFish(text, onStart) {
       continue;
     }
 
-    const buffer = await fetchFragment(step.say, step.speed, mine);
+    const pace = Math.round(step.speed * FISH_PACE * 100) / 100;
+    const buffer = await fetchFragment(step.say, pace, mine);
     if (!buffer || generation !== mine) return;
 
     if (!queue(buffer)) return;

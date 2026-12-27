@@ -62,9 +62,11 @@ answered reads as broken, however good the answer turns out to be.
 no build step. Speech recognition and speech output happen locally in the
 browser; only the conversation itself leaves the machine.
 
-**Adaptable.** The persona and the domain live in a prompt, not in code.
-Pointing this at a different kind of call should mean editing text, not
-rewriting the system.
+**Adaptable.** Who is calling whom, about what, is filled in on the page before
+the call — candidate, recruiter, company, role, and a short brief on each side.
+Everything underneath that is text, not code: `prompts/persona.md` for how the
+call is conducted, `prompts/delivery.md` for how it sounds. Pointing this at a
+different kind of call means editing prose, not rewriting the system.
 
 ## Intended shape
 
@@ -140,7 +142,7 @@ the cloud voice. The speech model is downloaded once on first use and cached.
 
 ## Status
 
-Early, but the whole loop runs: you speak, it transcribes locally, the model
-replies, and it speaks the reply back. What's missing is what makes it good —
-it has no screening persona yet, and no sense of when you've finished talking
-(you hold a button). Those are next.
+Early, but the whole loop runs, and it now runs as a screening call: the agent
+opens, works through the questions in small pieces, and can be interrupted
+mid-sentence. What's missing is the end of it — nothing decides when the call
+is over, and nothing is written down afterwards. Those are next.

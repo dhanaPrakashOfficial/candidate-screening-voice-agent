@@ -11,9 +11,12 @@ const VAD_ASSETS = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.30/dist/
 const ORT_WASM = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/";
 
 export async function createVAD({
-  onSpeechStart,
+  // Defaults matter: the library spreads these over its own no-ops, so an
+  // undefined callback replaces one and throws on the next utterance.
+  onSpeechStart = () => {},
+  onSpeechRealStart = () => {},
   onSpeechEnd,
-  onMisfire,
+  onMisfire = () => {},
   // How confident the model must be that a frame is speech. Lower = more
   // sensitive (interrupts more easily); higher = needs clearer speech.
   positiveSpeechThreshold = 0.5,
@@ -24,13 +27,20 @@ export async function createVAD({
     onnxWASMBasePath: ORT_WASM,
     positiveSpeechThreshold,
     negativeSpeechThreshold,
-    // Keep ~300 ms of audio before speech onset and a little after, so the
-    // first and last words aren't clipped — clipped edges wreck transcription.
-    preSpeechPadFrames: 10,
-    redemptionFrames: 10,
-    // Accept short utterances ("hi", "yes") instead of rejecting them as blips.
-    minSpeechFrames: 2,
-    onSpeechStart,
+    // These are in milliseconds. 0.0.30 renamed them from *Frames to *Ms and
+    // silently ignores the old names, so a typo here falls back to defaults
+    // (1400 ms end-of-turn wait, 400 ms minimum speech) without any warning.
+    //
+    // Audio kept from before speech onset, so the first word isn't clipped —
+    // clipped edges wreck transcription.
+    preSpeechPadMs: 300,
+    // Silence that ends a turn. Shorter replies sooner but splits an answer at
+    // every "um"; this is long enough to hold a thinking pause.
+    redemptionMs: 800,
+    // Below this a sound is a blip, not speech. Low enough to keep "yes"/"hi".
+    minSpeechMs: 250,
+    onSpeechStart, // first frame over threshold — fires on coughs and echo too
+    onSpeechRealStart, // minSpeechMs of speech — safe to act on
     onSpeechEnd, // (audio: Float32Array @ 16 kHz mono)
     onVADMisfire: onMisfire,
   });

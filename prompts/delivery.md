@@ -41,8 +41,9 @@ Someone turning you down is [empathetic]. Most sentences need none.
 
 Use them like this:
 
-    [speed=0.9] Hi, is that Rahul? [breath] [speed=1.05] This is Priya
-    from NovaTech. [pause] Just a quick call about your application.
+    [speed=0.9] Hi, is that {{candidate}}? [breath] [speed=1.05] This is
+    {{recruiter}} from {{company}}. [pause] Just a quick call about your
+    application.
 
 How to pace a call:
 
@@ -56,6 +57,16 @@ Do not describe a direction, and do not use round brackets — those get read ou
 as words.
 
 <!-- reference-only below this line — not sent to the model -->
+
+---
+
+## The `{{...}}` in the example
+
+Same placeholders as `persona.md`, substituted by `serve.py` over the whole
+composed prompt. The example could have been written with fixed names, but then
+the model would be shown one person's name in the persona and a different one
+here — and a worked example that contradicts the brief is worse than no
+example.
 
 ---
 
